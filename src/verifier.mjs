@@ -1,0 +1,71 @@
+// 验收器：这是 AGIS 和别的编排器最不一样的地方。
+// 别的项目信 worker 自己说「我做完了」；这里不信，另起一个会话按标准查一遍。
+// 验收者只看契约和证据，不看 worker 的自述语气——所以它也会去读真实文件。
+
+import { getAdapter } from "./adapters/registry.mjs";
+
+// 验收器必须能读文件、跑命令，所以默认给一个 CLI 型执行器。
+// 可以用 AGIS_VERIFIER 覆盖（想省钱就换个便宜的 CLI）。
+const DEFAULT_VERIFIER = process.env.AGIS_VERIFIER || "claude";
+
+const VERIFIER_PROMPT = ({ task, result }) => `你是一个独立的验收员。不要相信执行者的自我评价，只相信可核查的事实。
+
+# 原始任务
+标题：${task.title}
+目标：${task.goal}
+验收标准：
+${task.acceptance.map((a, i) => `${i + 1}. ${a}`).join("\n")}
+
+# 执行者的说法
+状态：${result.status}
+摘要：${result.summary}
+声称改动的文件：${result.evidence.changedFiles.join("、") || "（无）"}
+声称跑过的命令：${result.evidence.commands.join("、") || "（无）"}
+
+# 你的工作
+1. 逐条核对验收标准。需要看文件就去看，需要跑命令就去跑（工作目录：${task.cwd}）。
+2. 声称改了的文件，确认真的存在且内容符合标准。
+3. 如果执行者说的是假的、或者漏了某条标准，直接判 fail。
+4. 不要因为"看起来差不多"就给 pass。
+
+# 输出
+只输出一段 JSON，不要任何解释：
+{"verdict":"pass","reason":"一句话说明通过的依据"}
+或
+{"verdict":"fail","reason":"具体哪一条没过，为什么"}`;
+
+/** 验收一个结果，返回 {verdict, reason, by} */
+export async function verify({ task, result, cwd = task.cwd, timeoutMs = 120_000, adapter = DEFAULT_VERIFIER }) {
+  // 执行者已经失败的任务，不用再验——直接沿用失败结论
+  if (result.status === "failed") {
+    return { verdict: "fail", reason: "执行者自报失败，无需复验", by: "skip" };
+  }
+  let res;
+  try {
+    const ad = getAdapter(adapter);
+    res = await ad.run({ prompt: VERIFIER_PROMPT({ task, result }), cwd, timeoutMs });
+  } catch (e) {
+    return { verdict: "fail", reason: `验收器不可用：${e.message || e}`, by: adapter };
+  }
+  const parsed = parseVerdict(res.text);
+  if (!parsed) {
+    return { verdict: "fail", reason: "验收员没有给出可解析的结论（视为未通过）", by: adapter };
+  }
+  return { ...parsed, by: adapter };
+}
+
+export function parseVerdict(text) {
+  if (!text) return null;
+  const s = String(text);
+  const start = s.indexOf("{");
+  const end = s.lastIndexOf("}");
+  if (start === -1 || end <= start) return null;
+  try {
+    const obj = JSON.parse(s.slice(start, end + 1));
+    const v = String(obj.verdict || "").toLowerCase();
+    if (v !== "pass" && v !== "fail") return null;
+    return { verdict: v, reason: String(obj.reason || "").trim() };
+  } catch {
+    return null;
+  }
+}

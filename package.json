@@ -1,0 +1,17 @@
+{
+  "name": "agis",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "AGIS —— 任务契约 + 验收层的多 agent 编排器（零运行时依赖）",
+  "bin": {
+    "agis": "./agis.mjs"
+  },
+  "scripts": {
+    "demo": "node agis.mjs demo",
+    "run": "node agis.mjs run"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
