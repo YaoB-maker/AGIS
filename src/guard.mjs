@@ -11,8 +11,9 @@ const IGNORE_DIRS = new Set([
 ]);
 
 /**
- * 拍一份目录快照。只记相对路径和大小，够判断「动没动」。
- * @returns {Map<string, number>}
+ * 拍一份目录快照。记相对路径 + 大小 + 修改时间。
+ * 只记大小是不够的：把 "v1" 改成 "v2" 长度不变，会被漏掉（测试抓到过）。
+ * @returns {Map<string, string>} 值是 `size:mtimeMs`
  */
 export function snapshot(root, { maxFiles = 8000, maxDepth = 8 } = {}) {
   const out = new Map();
@@ -36,7 +37,7 @@ export function snapshot(root, { maxFiles = 8000, maxDepth = 8 } = {}) {
       } else if (e.isFile()) {
         try {
           const st = fs.statSync(full);
-          out.set(path.relative(base, full).replace(/\\/g, "/"), st.size);
+          out.set(path.relative(base, full).replace(/\\/g, "/"), `${st.size}:${Math.round(st.mtimeMs)}`);
         } catch {
           /* 读不到就跳过 */
         }
@@ -74,9 +75,11 @@ export function isAllowed(relPath, allowedPaths) {
     const a = String(raw).replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/$/, "");
     if (!a || a === "." || a === "*") return true;
     if (p === a || p.startsWith(a + "/")) return true;
-    // 允许写 "src/*.mjs" 这种简单通配
+    // 允许写 "src/*.mjs" 这种简单通配；* 不跨目录边界
     if (a.includes("*")) {
-      const re = new RegExp("^" + a.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*") + "$");
+      const re = new RegExp(
+        "^" + a.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*") + "$"
+      );
       if (re.test(p)) return true;
     }
   }

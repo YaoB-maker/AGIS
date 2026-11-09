@@ -9,7 +9,10 @@
   },
   "scripts": {
     "demo": "node agis.mjs demo",
-    "run": "node agis.mjs run"
+    "run": "node agis.mjs run",
+    "doctor": "node agis.mjs doctor",
+    "web": "node agis.mjs web",
+    "test": "node --test tests/*.test.mjs"
   },
   "engines": {
     "node": ">=20"
