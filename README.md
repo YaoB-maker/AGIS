@@ -1,9 +1,9 @@
 # AGIS —— Agent Guild Intelligence System
 
-文件上传：输入框支持选择、拖放与粘贴图片，单文件20MB、每任务最多8个附件。见 [上传说明](docs/uploads.md)。Windows独立客户端构建与使用见 [桌面说明](docs/desktop.md)。
+文件上传：输入框支持选择、拖放与粘贴图片，单文件20MB、每任务最多8个附件。见 [上传说明](docs/uploads.md)。Windows 原生 WebView2 客户端的构建、启动和验收见 [桌面说明](docs/desktop.md)。
 
 
-当前网页已接入 Hermes 主 Agent：负责对话、规划和基于验收的经验复盘，AGIS 保留执行与独立验收。Windows 双击 `launch-agis.cmd` 启动，或运行 `node agis.mjs web --no-open`。详见 [日常工作台：启动与零成本演示](docs/daily-workspace.md) 和 [Hermes 主控说明](docs/hermes-main-agent.md)。下文保留基础管线与命令行用法。
+当前网页已接入 Hermes 主 Agent：负责对话、规划和基于验收的经验复盘，AGIS 保留执行与独立验收。Windows 双击 `launch-desktop.cmd` 进入原生客户端，或运行 `node agis.mjs web --no-open` 只启动网页服务。详见 [日常工作台：启动与零成本演示](docs/daily-workspace.md) 和 [Hermes 主控说明](docs/hermes-main-agent.md)。下文保留基础管线与命令行用法。
 
 首次配置参考 `.env.example`，将需要的配置填入 `.env.local`，保留已有凭证。Windows 入口检查 Node ≥ 20 与 Hermes 路径，隐藏启动后台服务并打开窗口。端口已占用时，必须 GET `/api/identity` 确认 `app=agis` 才复用，否则明确失败；旧版本无身份接口也不会复用。换端口可运行 `.\launch-agis.ps1 -Port 5181`。
 

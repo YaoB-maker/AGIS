@@ -1,8 +1,8 @@
 {
   "scope": ["desktop/", "package.json", "package-lock.json", ".gitignore", "tests/desktop*.test.mjs", "docs/desktop.md"],
-  "authorization": "Implement and package Windows Electron desktop client; do not commit or modify src/web, jobs or uploads.",
-  "acceptance": ["Sandboxed native BrowserWindow", "Verify workspace before service reuse", "Writable workspace outside asar", "Tray preserves work on window close", "Only close owned server on explicit exit", "Build portable Windows exe and observe loaded window"],
+  "authorization": "Implement Windows WebView2 desktop client; do not duplicate or modify task, upload, or web business logic.",
+  "acceptance": ["Build a native WinForms WebView2 client", "Load the verified loopback AGIS workspace", "Keep the web UI as the single implementation", "Tray preserves work on window close", "Only stop a service PID started by this client", "Observe a real window with upload and layout controls"],
   "rulesSource": "AGENTS.md",
   "rulesSha256": "8947209f4c861d03042cc2b57ad683dd9df7ef592e4d85aa7bdc2c08fc99c7a5",
-  "status": "implementation"
+  "status": "verified"
 }

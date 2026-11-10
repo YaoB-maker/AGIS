@@ -13,9 +13,9 @@
     "doctor": "node agis.mjs doctor",
     "web": "node agis.mjs web",
     "test": "node --test tests/*.test.mjs",
-    "desktop": "npm --prefix desktop start",
-    "desktop:install": "npm --prefix desktop ci --cache desktop/.cache/npm --registry=https://registry.npmjs.org",
-    "desktop:build": "node desktop/build.mjs",
+    "desktop": "powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File launch-agis.ps1",
+    "desktop:install": "powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File desktop/webview/build.ps1",
+    "desktop:build": "powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File desktop/webview/build.ps1",
     "test:desktop": "node --test --test-isolation=none tests/desktop*.test.mjs"
   },
   "engines": {

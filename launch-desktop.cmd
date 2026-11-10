@@ -1,9 +1,10 @@
 @echo off
 setlocal
-set "AGIS_DESKTOP=%~dp0dist-desktop\AGIS-0.1.0-win-x64-portable.exe"
-if not exist "%AGIS_DESKTOP%" (
-  echo AGIS desktop package was not found. Run npm run desktop:build first.
+powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0launch-agis.ps1" -Port 5180
+set "AGIS_EXIT_CODE=%ERRORLEVEL%"
+if not "%AGIS_EXIT_CODE%"=="0" (
+  echo.
+  echo AGIS desktop launch failed. Review the message above.
   pause
-  exit /b 1
 )
-start "AGIS" "%AGIS_DESKTOP%" "--agis-workspace=%~dp0."
+exit /b %AGIS_EXIT_CODE%

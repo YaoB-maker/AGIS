@@ -54,7 +54,7 @@ test('web reuses only a GET identity response identifying agis, then exits', asy
   assert.match(result.stdout, /AGIS/);
 });
 
-test('Windows launcher starts hidden service in a spaced path, reuses it, and rejects another app', { skip: process.platform !== 'win32', timeout: 30000 }, async t => {
+test('Windows launcher starts hidden service in a spaced path, reuses it, and rejects other identities', { skip: process.platform !== 'win32', timeout: 30000 }, async t => {
   const dir = path.join(temp(t), 'AGIS 中文 workspace');
   fs.mkdirSync(dir);
   fs.copyFileSync(path.join(root, 'launch-agis.ps1'), path.join(dir, 'launch-agis.ps1'));
@@ -84,6 +84,13 @@ test('Windows launcher starts hidden service in a spaced path, reuses it, and re
     const conflict = await run([...args.slice(0, -1), String(otherPort)], { bin: 'powershell.exe', env });
     assert.notEqual(conflict.code, 0);
     assert.match(conflict.stderr, /occupied.*app=agis/);
+    const wrongWorkspacePort = await fixture(t, (req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ app: 'agis', version: 1, workspace: path.join(dir, 'other-workspace') }));
+    });
+    const wrongWorkspace = await run([...args.slice(0, -1), String(wrongWorkspacePort)], { bin: 'powershell.exe', env });
+    assert.notEqual(wrongWorkspace.code, 0);
+    assert.match(wrongWorkspace.stderr, /occupied.*workspace=/);
   } finally {
     if (fs.existsSync(pidFile)) {
       try { process.kill(Number(fs.readFileSync(pidFile, 'utf8').trim())); } catch { /* already stopped */ }

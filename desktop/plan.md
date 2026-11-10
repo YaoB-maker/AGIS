@@ -1,16 +1,19 @@
 # Windows 客户端实施记录
 
-范围与验收以 `contract.json` 及本次用户明确要求为准；共享工作区保留现状，不提交。
+范围与验收以 `contract.json` 及用户明确要求为准；共享工作区保留现状，不提交。
 
-设计：Electron main process import 本仓库 server 与 loadEnv，原网页直接载入安全 BrowserWindow。5180 服务必须返回相同 canonical workspace 才能复用；其他情况启动自己的 loopback port 0 服务。开发默认项目目录，安装后默认 userData/workspace；原生菜单选择下次启动目录。关闭窗口驻留托盘，显式退出只关闭自身服务，有活动工作先询问并等待 stop 清理。
+Electron 45.2.3、44.9.3、43.3.0 和 28.3.3 在当前 Windows 10 环境中都会于 JavaScript 入口前以 `EXCEPTION_BREAKPOINT` 退出；全新解压和正确 SHA256 运行时同样复现。因此桌面入口改为 Windows 原生 WinForms + WebView2。客户端只承载现有网页，任务、上传、刷新恢复和停止仍由 AGIS HTTP 服务实现。
 
-执行顺序：
+执行结果：
 
-- [x] 固定文件边界及规则 hash；先写身份、路径、启动所有权测试并观察缺失模块失败。
-- [x] 实现 runtime 与 Electron 主入口，复用独立服务代码，不改后端文件。
-- [x] 独立 desktop/package.json 锁定 Electron 与 builder；根目录仅新增 scripts。
-- [ ] 实际构建 portable exe，检查 asar 与 unpacked bridge。
-- [ ] 实际打开打包窗口，检查 identity、渲染隔离、关闭隐藏与服务存活。
-- [ ] 上传 UI 最终确认后重新构建；记录最终 SHA256、测试与未验证范围。
+- [x] 用测试先定义 WebView2 构建、依赖文件和参数检查。
+- [x] 固定 Microsoft.Web.WebView2 `1.0.3485.44` 并校验 SHA256。
+- [x] 实现 WinForms 窗口、托盘、仅本机导航、权限拒绝和 smoke 截图。
+- [x] 启动器优先打开 `dist-desktop/webview-client/AGIS.exe`，未构建时保留 Edge app 模式后备。
+- [x] 复用服务必须同时匹配 `app=agis`、`version=1` 和规范化工作区路径。
+- [x] 通过真实启动入口加载正在运行的 5180 服务。
+- [x] smoke 验证窗口可见、标题正确、无 renderer `require`、上传入口和布局入口存在。
+- [x] smoke 验证关闭窗口后隐藏、托盘可用、调用恢复入口后窗口重新可见。
+- [x] 清理 Electron 崩溃实验目录、旧 portable 包、旧运行时和重复 SDK 缓存。
 
-验证不调用付费模型；启动窗口、身份与本地服务验证不能代表真实模型工作流验收。
+验证不调用付费模型。WebView2 窗口、上传入口和身份复用已验证；真实模型可用性仍需可用模型服务单独验证。

@@ -1,17 +1,35 @@
 param(
     [ValidateRange(1, 65535)][int]$Port = 5180,
     [switch]$NoOpen,
-    [switch]$Demo
+    [switch]$Demo,
+    [string]$ClientPath,
+    [string]$SmokeDirectory
 )
 
 $ErrorActionPreference = 'Stop'
 $projectRoot = $PSScriptRoot
 
-function Test-AgisIdentity([string]$Url) {
+function Get-CanonicalPath([string]$Value) {
+    try {
+        $path = (Resolve-Path -LiteralPath $Value -ErrorAction Stop).ProviderPath
+    } catch {
+        $path = [IO.Path]::GetFullPath($Value)
+    }
+    return $path.TrimEnd('\', '/').ToLowerInvariant()
+}
+
+function Test-AgisIdentity([string]$Url, [string]$ExpectedWorkspace) {
     try {
         $response = Invoke-WebRequest -Uri "$Url/api/identity" -Method Get -UseBasicParsing -TimeoutSec 2 -MaximumRedirection 0
         if ($response.StatusCode -ne 200) { return $false }
-        return (($response.Content | ConvertFrom-Json).app -ceq 'agis')
+        $identity = $response.Content | ConvertFrom-Json
+        return $identity.app -ceq 'agis' -and
+            $identity.version -eq 1 -and
+            [string]::Equals(
+                (Get-CanonicalPath ([string]$identity.workspace)),
+                (Get-CanonicalPath $ExpectedWorkspace),
+                [StringComparison]::OrdinalIgnoreCase
+            )
     } catch { return $false }
 }
 
@@ -26,7 +44,36 @@ function Test-LocalPort([int]$Value) {
     finally { $client.Dispose() }
 }
 
-function Open-AgisWindow([string]$Url) {
+function Open-AgisWindow([string]$Url, [int]$OwnedPid = 0) {
+    $clientCandidates = @()
+    if ($ClientPath) {
+        if ([IO.Path]::IsPathRooted($ClientPath)) { $clientCandidates += $ClientPath }
+        else { $clientCandidates += (Join-Path $projectRoot $ClientPath) }
+    }
+    $clientCandidates += (Join-Path $projectRoot 'dist-desktop\webview-client\AGIS.exe')
+    $client = $clientCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    if ($client) {
+        $webViewProfile = Join-Path $projectRoot '.agis\webview2'
+        $arguments = @(
+            ('--url="' + $Url + '"'),
+            ('--agis-user-data="' + $webViewProfile + '"'),
+            ('--workspace="' + $projectRoot + '"')
+        )
+        if ($OwnedPid -gt 0) { $arguments += ('--owned-pid=' + $OwnedPid) }
+        if ($SmokeDirectory) {
+            $smoke = [IO.Path]::GetFullPath($SmokeDirectory)
+            $arguments += ('--smoke-dir="' + $smoke + '"')
+        }
+        $processInfo = New-Object Diagnostics.ProcessStartInfo
+        $processInfo.FileName = $client
+        $processInfo.Arguments = $arguments -join ' '
+        $processInfo.WorkingDirectory = $projectRoot
+        $processInfo.UseShellExecute = $false
+        $processInfo.CreateNoWindow = $true
+        [Diagnostics.Process]::Start($processInfo) | Out-Null
+        return
+    }
+
     $candidates = @(
         "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
         "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe",
@@ -59,8 +106,9 @@ try {
     } finally { Pop-Location }
 
     $url = "http://127.0.0.1:$Port"
+    $ownedPid = 0
     if (Test-LocalPort $Port) {
-        if (-not (Test-AgisIdentity $url)) { throw "Port $Port is occupied; GET /api/identity did not confirm app=agis. Use -Port or stop the other application." }
+        if (-not (Test-AgisIdentity $url $projectRoot)) { throw "Port $Port is occupied; GET /api/identity did not confirm app=agis, version=1 and workspace=$projectRoot. Use -Port or stop the other application." }
         Write-Host "Reusing AGIS: $url"
     } else {
         $logDir = Join-Path $projectRoot '.agis'
@@ -73,7 +121,7 @@ try {
         $ready = $false
         $deadline = [DateTime]::UtcNow.AddSeconds(15)
         while ([DateTime]::UtcNow -lt $deadline) {
-            if (Test-AgisIdentity $url) { $ready = $true; break }
+            if (Test-AgisIdentity $url $projectRoot) { $ready = $true; break }
             $service.Refresh()
             if ($service.HasExited) { break }
             Start-Sleep -Milliseconds 250
@@ -82,13 +130,16 @@ try {
             # Stop only the process created by this invocation, never an existing listener.
             $service.Refresh()
             if (-not $service.HasExited) { Stop-Process -Id $service.Id -ErrorAction SilentlyContinue }
-            throw "AGIS did not become ready (app=agis required). Logs: $outLog ; $errLog"
+            throw "AGIS did not become ready (app=agis, version=1 and workspace=$projectRoot required). Logs: $outLog ; $errLog"
         }
         $service.Refresh()
-        if (-not $service.HasExited) { Set-Content -LiteralPath (Join-Path $logDir "web-$Port.pid") -Value $service.Id -Encoding ascii }
+        if (-not $service.HasExited) {
+            $ownedPid = $service.Id
+            Set-Content -LiteralPath (Join-Path $logDir "web-$Port.pid") -Value $service.Id -Encoding ascii
+        }
         Write-Host "AGIS ready: $url"
     }
-    if (-not $NoOpen) { Open-AgisWindow $url }
+    if (-not $NoOpen) { Open-AgisWindow $url $ownedPid }
     exit 0
 } catch {
     [Console]::Error.WriteLine($_.Exception.Message)

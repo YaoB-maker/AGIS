@@ -6,7 +6,7 @@
 
 首次配置时，将项目根目录的 `.env.example` 复制为 `.env.local`，按本机安装情况填写。已有 `.env.local` 时直接编辑，保留原配置和凭证。环境变量优先于 `.env.local`。
 
-双击根目录 `launch-agis.cmd`，或在 PowerShell 中运行：
+双击根目录 `launch-desktop.cmd`，或在 PowerShell 中运行：
 
 ```powershell
 .\launch-agis.ps1
@@ -16,7 +16,7 @@
 
 入口会检查 Node 版本和 Hermes 的 Python、`hermes-agent/run_agent.py` 路径。默认从 `%LOCALAPPDATA%/hermes` 查找 Hermes；自定义安装使用 `AGIS_HERMES_ROOT`，必要时填写 `AGIS_HERMES_PYTHON`。这里检查的是文件路径，不能证明 Python 依赖、模型凭证或余额可用。
 
-新服务在项目目录下以隐藏进程启动；身份确认后打开 Edge 或 Chrome 的独立窗口，找不到浏览器时使用默认浏览器。`-NoOpen` 只启动或复用服务。后台日志保存在 `.agis/launch-*.out.log` 和 `.agis/launch-*.err.log`，本次启动的 PID 保存在 `.agis/web-<port>.pid`。
+新服务在项目目录下以隐藏进程启动；身份确认后优先打开原生 WebView2 客户端。未构建客户端时会退回 Edge 或 Chrome 的独立窗口，找不到浏览器时使用默认浏览器。`-NoOpen` 只启动或复用服务。后台日志保存在 `.agis/launch-*.out.log` 和 `.agis/launch-*.err.log`，本次启动的 PID 保存在 `.agis/web-<port>.pid`。
 
 端口被占用时，启动器只向 `http://127.0.0.1:<port>/api/identity` 发起 GET。必须成功返回 JSON 且 `app` 严格等于 `agis`，才会复用。其他应用、无身份接口的旧版本、HTML、重定向或超时均明确失败，不会自动换端口或结束占用进程。命令行 `web` 入口执行相同的身份确认。
 
@@ -30,9 +30,9 @@ node agis.mjs launch-check
 
 ## 日常使用
 
-打开工作台后输入需求。Hermes 负责对话与计划；AGIS 派发任务、保留证据、独立验收并汇总。运行记录在 `runs/`，工作台状态在 `.agis/`。关闭窗口后后台服务继续运行，再次双击入口会确认身份并复用。
+打开工作台后输入需求。Hermes 负责对话与计划；AGIS 派发任务、保留证据、独立验收并汇总。运行记录在 `runs/`，工作台状态在 `.agis/`。关闭 WebView2 窗口后客户端隐藏到托盘，后台服务继续运行；双击托盘恢复窗口。再次双击入口会确认身份并复用服务。
 
-停止整个服务前，先等待或停止工作台中的当前任务。需要终止后台服务时，在任务管理器中按 `.agis/web-<port>.pid` 中的 PID 核对对应 `node.exe` 的命令行确实为本项目 `agis.mjs web`，再结束该进程；不要仅凭可能过期的 PID 结束程序。也可以在前台启动，以便用 Ctrl+C 停止：
+若本次启动器新建了服务，WebView2 托盘菜单提供“停止本次启动的 AGIS 服务…”；有活动工作时先确认，再调用工作停止接口并结束对应 Node PID。复用的外部服务不显示停止入口。需要手工终止后台服务时，在任务管理器中按 `.agis/web-<port>.pid` 中的 PID 核对对应 `node.exe` 的命令行确实为本项目 `agis.mjs web`，再结束该进程；不要仅凭可能过期的 PID 结束程序。也可以在前台启动，以便用 Ctrl+C 停止：
 
 ```powershell
 node agis.mjs web --no-open --port 5180
