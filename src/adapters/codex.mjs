@@ -3,7 +3,7 @@
 //   1. 它先试 WebSocket，网络不好时要重试 5 次才回退 HTTPS —— 首次调用可能两分钟。
 //   2. 输出是人读的文本，不是 JSON。token 用量在 "tokens used" 那一行，得自己挖。
 
-import { spawn } from "node:child_process";
+import { runManaged } from "../process.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -25,73 +25,12 @@ export function resolveCodexBin() {
   return "codex";
 }
 
-export function runCodex({
-  prompt,
-  cwd = process.cwd(),
-  timeoutMs = 300_000, // Codex 的 WebSocket 重试很耗时，默认给足
-  bin = resolveCodexBin(),
-}) {
-  return new Promise((resolve) => {
-    const started = Date.now();
-    // --skip-git-repo-check：允许在非 git 目录里跑
-    const args = ["exec", "--skip-git-repo-check", "-"];
-    let child;
-    try {
-      child = spawn(bin, args, {
-        cwd,
-        windowsHide: true,
-        env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" },
-        stdio: ["pipe", "pipe", "pipe"],
-      });
-    } catch (err) {
-      resolve({ ok: false, text: "", raw: null, durationMs: 0, error: String(err) });
-      return;
-    }
-
-    let stdout = "";
-    let stderr = "";
-    let settled = false;
-
-    const finish = (payload) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve({ ...payload, durationMs: Date.now() - started });
-    };
-
-    const timer = setTimeout(() => {
-      try {
-        child.kill("SIGKILL");
-      } catch {
-        /* ignore */
-      }
-      finish({ ok: false, text: "", raw: null, error: `超时（${timeoutMs}ms）` });
-    }, timeoutMs);
-
-    child.stdout.on("data", (d) => {
-      stdout += d.toString("utf8");
-    });
-    child.stderr.on("data", (d) => {
-      stderr += d.toString("utf8");
-    });
-    child.on("error", (err) => {
-      finish({ ok: false, text: "", raw: null, error: `启动失败：${err.message}` });
-    });
-    child.on("close", (code) => {
-      const tokens = pickTokens(stdout);
-      // Codex 把最终答案放在最后一次 "codex" 分隔之后；取不到就交全文
-      const text = pickAnswer(stdout);
-      finish({
-        ok: code === 0 || Boolean(text),
-        text,
-        raw: { tokens, exitCode: code },
-        error: code === 0 ? null : `退出码 ${code}：${stderr.trim().slice(0, 300)}`,
-      });
-    });
-
-    child.stdin.write(prompt);
-    child.stdin.end();
+export async function runCodex({ prompt, cwd = process.cwd(), timeoutMs = 300_000, signal, bin = resolveCodexBin() }) {
+  const res = await runManaged(bin, ["exec", "--skip-git-repo-check", "-"], {
+    cwd, timeoutMs, signal, input: prompt, windowsHide: true,
+    env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" }, stdio: ["pipe", "pipe", "pipe"],
   });
+  return { ...res, text: pickAnswer(res.text), raw: { ...res.raw, tokens: pickTokens(res.text) } };
 }
 
 /** 从 "tokens used\n8,443" 里扒出 token 数。 */

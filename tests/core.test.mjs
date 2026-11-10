@@ -37,6 +37,13 @@ test("超过尝试上限就不再改派", () => {
   assert.equal(buildRetryTask(task, result, {}), null);
 });
 
+test("重试保留主控为任务选择的执行器", () => {
+  const task = makeTask(spec);
+  task.adapterId = 'qoder';
+  const retry = buildRetryTask(task, {status:'failed',summary:'失败',failure:{blockedAt:'x',changed:'无',nextApproach:'重试'}}, {});
+  assert.equal(retry.adapterId, 'qoder');
+});
+
 test("成功的任务不进入改派列表", () => {
   const task = makeTask(spec);
   const results = new Map([["t1", { task, result: { status: "ok", summary: "done" } }]]);

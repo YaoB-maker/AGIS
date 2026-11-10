@@ -2,6 +2,7 @@
 // 这里的原则很克制——只做一次，而且新任务必须带着失败上下文，
 // 不然重派等于把同一件事再赌一遍，纯粹浪费额度。
 
+import { classifyFailure } from './policy.mjs';
 import { makeTask } from "./contract.mjs";
 
 const MAX_ATTEMPTS = 2; // 首次 + 改派一次。第三次基本是在烧钱碰运气。
@@ -40,7 +41,7 @@ export function buildRetryTask(task, result, run) {
     "3. 如果这次仍然做不到，如实报告，不要假装完成。",
   );
 
-  return makeTask({
+  const retry = makeTask({
     id: retryId,
     title: `${task.title}（改派）`,
     goal: contextLines.join("\n"),
@@ -50,6 +51,8 @@ export function buildRetryTask(task, result, run) {
     budgetMs: task.budgetMs,
     attempt: task.attempt + 1,
   });
+  if (task.adapterId) retry.adapterId = task.adapterId;
+  return retry;
 }
 
 /** 计算下一轮要改派的任务。返回空数组表示没有可改派的。 */
@@ -61,7 +64,10 @@ export function planRetries(tasks, results, verdicts, run) {
     const v = verdicts.get(t.id);
     const failed = r.status === "failed" || r.status === "rejected" || v?.verdict === "fail";
     if (!failed) continue;
+    const kind=classifyFailure([r.summary,r.failure?.blockedAt,v?.reason].filter(Boolean).join(' '));
+    if(['balance','auth'].includes(kind.category || kind.kind || kind.code))continue;
     const retry = buildRetryTask(t, r, { ...run, verifyInfo: verdicts });
+    if(retry && kind.retryable)retry.retryDelayMs=(kind.category||kind.kind)==='rate_limit'?2000:1000;
     if (retry) retries.push({ original: t, retry });
   }
   return retries;

@@ -6,14 +6,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
+import { buildHermesInvocation } from "./src/adapters/hermes.mjs";
 import { makeTask, TASK_STATUS } from "./src/contract.mjs";
 import { planTask } from "./src/planner.mjs";
 import { executeAll } from "./src/orchestrator.mjs";
-import { verify } from "./src/verifier.mjs";
 import { planRetries } from "./src/retry.mjs";
 import { configureMock } from "./src/adapters/mock.mjs";
-import { healthCheck, pickAdapter } from "./src/adapters/registry.mjs";
-import { createRun, listRuns, writeJson, writeRaw } from "./src/store.mjs";
+import { healthCheck } from "./src/adapters/registry.mjs";
+import { createRun, listRuns, writeJson } from "./src/store.mjs";
 import { runPipeline } from "./src/pipeline.mjs";
 import { loadEnv } from "./src/env.mjs";
 
@@ -43,14 +43,34 @@ async function main() {
   if (cmd === "demo") return demo();
   if (cmd === "doctor") return doctor();
   if (cmd === "web") return webCmd();
+  if (cmd === "launch-check") return launchCheck();
   if (cmd === "run") return run(goalArg());
   if (cmd === "plan") return planOnly(goalArg());
   return help();
 }
 
-// 可视化面板：常驻服务，只读 runs 目录
+// 启动预检只检查本机配置，不执行 Hermes 或发起模型请求。
+function launchCheck() {
+  if (Number(process.versions.node.split('.')[0]) < 20) throw new Error('需要 Node.js 20 或更高版本');
+  const mainAgent = process.env.AGIS_MAIN_AGENT || 'hermes';
+  if (!['hermes', 'magpie'].includes(mainAgent)) throw new Error(`未知 AGIS_MAIN_AGENT：${mainAgent}`);
+  if (mainAgent === 'hermes') {
+    const invocation = buildHermesInvocation();
+    if (!fs.statSync(invocation.bin, { throwIfNoEntry: false })?.isFile()) {
+      throw new Error('Hermes Python 不存在，请检查 .env.local 中的 AGIS_HERMES_ROOT / AGIS_HERMES_PYTHON');
+    }
+    const source = path.join(invocation.env.AGIS_HERMES_SOURCE, 'run_agent.py');
+    if (!fs.statSync(source, { throwIfNoEntry: false })?.isFile()) {
+      throw new Error('Hermes 源码不存在，请检查 .env.local 中的 AGIS_HERMES_ROOT（需含 hermes-agent/run_agent.py）');
+    }
+  }
+  console.log(JSON.stringify({ ok: true, node: process.versions.node, mainAgent }));
+}
+
+// 可视化工作台：新服务常驻；复用服务的启动进程立即退出。
 async function webCmd() {
-  const port = Number(flag("port", 5180)) || 5180;
+  const port = Number(flag("port", 5180));
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('端口必须是 1–65535 的整数');
   const url = `http://127.0.0.1:${port}`;
   const { startServer } = await import("./src/web/server.mjs");
 
@@ -60,14 +80,21 @@ async function webCmd() {
     console.log("按 Ctrl+C 停止\n");
   } catch (e) {
     if (e.code === "EADDRINUSE") {
-      console.log(`端口 ${port} 已经有一份 AGIS 在跑，直接开窗口`);
+      let identity;
+      try {
+        const response = await fetch(`${url}/api/identity`, { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(2000) });
+        if (response.ok) identity = await response.json();
+      } catch { /* 失败、重定向和非 JSON 都不能确认服务身份。 */ }
+      if (identity?.app !== 'agis') throw new Error(`端口 ${port} 已被占用，GET /api/identity 未确认 app=agis；请关闭占用程序或使用 --port 指定其他端口`);
+      console.log(`端口 ${port} 已确认 AGIS，复用现有服务：${url}`);
+      if (!has("no-open")) openWindow(url);
+      return;
     } else {
       throw e;
     }
   }
 
   if (!has("no-open")) openWindow(url);
-  await new Promise(() => {});
 }
 
 // 用浏览器的 app 模式开一个独立窗口：没有地址栏、没有标签页，任务栏一个独立图标
@@ -87,12 +114,16 @@ function openWindow(url) {
   });
   try {
     if (browser) {
-      spawn(browser, [`--app=${url}`, "--window-size=1400,880"], {
+      const child = spawn(browser, [`--app=${url}`, "--window-size=1400,880"], {
         detached: true,
         stdio: "ignore",
-      }).unref();
+      });
+      child.on('error', () => console.log(`打不开窗口，请手动访问 ${url}`));
+      child.unref();
     } else {
-      spawn("cmd.exe", ["/c", "start", "", url], { detached: true, stdio: "ignore" }).unref();
+      const child = spawn("cmd.exe", ["/c", "start", "", url], { detached: true, stdio: "ignore", windowsHide: true });
+      child.on('error', () => console.log(`打不开窗口，请手动访问 ${url}`));
+      child.unref();
     }
   } catch {
     console.log(`打不开窗口，请手动访问 ${url}`);
@@ -129,6 +160,8 @@ AGIS v0.2.0 —— 任务契约 + 验收层 + 执行器路由的多 agent 编排
   node agis.mjs plan "<一句话目标>"     只拆任务，不执行
   node agis.mjs demo                    零成本演示（mock 执行器，含改派）
   node agis.mjs doctor                  体检：哪些 agent 现在真能调
+  node agis.mjs web [--port 5180]       启动或确认身份后复用工作台
+  node agis.mjs launch-check            仅检查 Node / Hermes 本机路径
   node agis.mjs runs                    看历史运行
 
 选项：
@@ -148,6 +181,14 @@ AGIS v0.2.0 —— 任务契约 + 验收层 + 执行器路由的多 agent 编排
 
 // ---------- 主流程 ----------
 
+function mockTask(goal) {
+  return {
+    id: 't1', title: '模拟任务',
+    goal: `${goal}\n这是本地零成本模拟，仅演示结构化结果与状态流转，不生成业务文件，不执行真实命令。`,
+    acceptance: ['模拟返回结构化结果，不作真实验收'], allowedPaths: ['.'], adapterId: 'mock',
+  };
+}
+
 async function run(goalFromArgs) {
   const goal = goalFromArgs || flag("goal", "");
   if (!goal) {
@@ -157,7 +198,9 @@ async function run(goalFromArgs) {
   const cwd = path.resolve(flag("cwd", process.cwd()));
   const adapter = flag("adapter", "auto");
   const concurrency = Math.max(1, Number(flag("concurrency", 2)) || 2);
-  const doVerify = !has("no-verify");
+  const mock = adapter === 'mock';
+  const doVerify = !mock && !has("no-verify");
+  if (mock) console.log('模拟模式：使用固定单任务计划，不调用真实规划器、模型或独立验收；结果不代表真实完成。');
 
   console.log(`\n目标：${goal}`);
   console.log(`目录：${cwd}`);
@@ -170,11 +213,16 @@ async function run(goalFromArgs) {
     adapter,
     concurrency,
     doVerify,
+    ...(mock ? { taskPlan: [mockTask(goal)] } : {}),
     log: (line) => console.log(line),
   });
 
   const report = buildReport({ runCtx, goal, tasks, results, verdicts, cwd });
   fs.writeFileSync(path.join(runCtx.dir, "report.md"), report, "utf8");
+  if (mock) {
+    const metaFile = path.join(runCtx.dir, 'meta.json');
+    writeJson(metaFile, { ...JSON.parse(fs.readFileSync(metaFile, 'utf8')), simulated: true });
+  }
   console.log("\n⑤ 汇总\n");
   console.log(report);
   console.log(`\n产物目录：${runCtx.dir}`);
@@ -188,7 +236,9 @@ async function planOnly(goalFromArgs) {
     process.exit(1);
   }
   const cwd = path.resolve(flag("cwd", process.cwd()));
-  const plan = await planTask({ goal, cwd });
+  const plan = flag('adapter', 'auto') === 'mock'
+    ? { tasks: [makeTask({ ...mockTask(goal), cwd })], adapter: 'mock', simulated: true }
+    : await planTask({ goal, cwd });
   console.log(JSON.stringify(plan, null, 2));
 }
 
@@ -217,6 +267,7 @@ function buildReport({ runCtx, goal, tasks, results, verdicts, cwd }) {
     `- 目录：${cwd}`,
     `- 运行 ID：${runCtx.id}`,
     `- 结果：${okCount} 通过 / ${badCount} 未通过（共 ${groups.size} 条任务）`,
+    ...(tasks.some(t => t.adapterId === 'mock') ? ['- 模式：模拟结果，未生成业务文件，未做真实独立验收。'] : []),
     "",
   ];
 
@@ -309,8 +360,8 @@ async function demo() {
   for (const t of tasks) {
     const r = results.get(t.id).result;
     const v = r.status === TASK_STATUS.OK
-      ? { verdict: "pass", reason: "mock 模式：执行者按契约交差，视为通过" }
-      : { verdict: "fail", reason: "执行者自报失败" };
+      ? { verdict: "pass", reason: "模拟通过：仅演示状态流转，未核对真实文件", by: 'mock', simulated: true }
+      : { verdict: "fail", reason: "模拟失败：执行者自报失败", by: 'mock', simulated: true };
     verdicts.set(t.id, v);
     console.log(`   ${v.verdict === "pass" ? "✓" : "✗"} ${t.id}：${v.reason}`);
   }
@@ -331,8 +382,8 @@ async function demo() {
       allTasks.push(retry);
       const ok = r2.result.status === TASK_STATUS.OK;
       const v2 = ok
-        ? { verdict: "pass", reason: "改派后按契约交差" }
-        : { verdict: "fail", reason: "改派后依然失败" };
+        ? { verdict: "pass", reason: "模拟改派通过，未做真实独立验收", by: 'mock', simulated: true }
+        : { verdict: "fail", reason: "模拟改派后依然失败", by: 'mock', simulated: true };
       verdicts.set(retry.id, v2);
       console.log(`     ${ok ? "✓" : "✗"} ${v2.reason}`);
     }
@@ -341,9 +392,11 @@ async function demo() {
   for (const [id, r] of results) {
     writeJson(path.join(runCtx.dir, "tasks", `${id}.task.json`), r.task);
     writeJson(path.join(runCtx.dir, "tasks", `${id}.result.json`), r.result);
+    writeJson(path.join(runCtx.dir, "tasks", `${id}.verify.json`), verdicts.get(id));
   }
   const report = buildReport({ runCtx, goal: "（演示）", tasks: allTasks, results, verdicts, cwd });
   fs.writeFileSync(path.join(runCtx.dir, "report.md"), report, "utf8");
+  writeJson(path.join(runCtx.dir, 'meta.json'), { ...runCtx.meta, simulated: true, finishedAt: new Date().toISOString() });
   console.log("\n⑤ 汇总\n");
   console.log(report);
   console.log(`\n产物目录：${runCtx.dir}`);

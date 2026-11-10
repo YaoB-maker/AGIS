@@ -7,16 +7,17 @@ import path from "node:path";
 export const RUNS_DIR = path.resolve(process.cwd(), "runs");
 
 /** 建一个 run 目录，返回上下文。 */
-export function createRun({ goal, adapter, concurrency }) {
+export function createRun({ goal, adapter, concurrency, cwd = process.cwd() }) {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
   const id = `${stamp}-${Math.random().toString(36).slice(2, 6)}`;
-  const dir = path.join(RUNS_DIR, id);
+  const dir = path.join(path.resolve(cwd, 'runs'), id);
   fs.mkdirSync(path.join(dir, "tasks"), { recursive: true });
   const meta = {
     runId: id,
     goal,
     adapter,
     concurrency,
+    cwd: path.resolve(cwd),
     startedAt: new Date().toISOString(),
     finishedAt: null,
   };
@@ -26,7 +27,9 @@ export function createRun({ goal, adapter, concurrency }) {
 
 export function writeJson(file, obj) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(obj, null, 2), "utf8");
+  const temp = file + ".tmp-" + process.pid;
+  fs.writeFileSync(temp, JSON.stringify(obj, null, 2), "utf8");
+  fs.renameSync(temp, file);
 }
 
 export function readJson(file) {

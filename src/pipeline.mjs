@@ -2,15 +2,19 @@
 // 命令行和网页以前各写了一份，改一处漏一处（2026-11-09 的验收 bug 就是这么来的）。
 // 现在只有这一份，两边都调它，区别只在怎么把进度说出去。
 
-import fs from "node:fs";
+import { setTimeout as delay } from 'node:timers/promises';
+import {resolveUploads} from './uploads.mjs';
+import { policySnapshot } from './policy.mjs';
 import path from "node:path";
-import { makeTask, TASK_STATUS } from "./contract.mjs";
+import { makeTask, makeResult, TASK_STATUS } from "./contract.mjs";
 import { planTask } from "./planner.mjs";
 import { executeAll } from "./orchestrator.mjs";
 import { verify } from "./verifier.mjs";
 import { planRetries } from "./retry.mjs";
 import { pickAdapter } from "./adapters/registry.mjs";
 import { createRun, writeJson, writeRaw } from "./store.mjs";
+import { prepareTaskPlan } from "./task-plan.mjs";
+import { ADAPTERS } from "./adapters/registry.mjs";
 
 /**
  * @param {object} p
@@ -25,139 +29,130 @@ import { createRun, writeJson, writeRaw } from "./store.mjs";
  * @param {(ev:object)=>void} [p.emit]        结构化事件（网页用）
  * @returns {Promise<{runCtx, tasks, results, verdicts, summary}>}
  */
-export async function runPipeline({
-  goal,
-  cwd,
-  adapter = "auto",
-  concurrency = 2,
-  doVerify = true,
-  plannerAdapter,
-  verifierAdapter,
-  log = () => {},
-  emit = () => {},
-}) {
-  const say = (text) => {
-    log(text);
-    emit({ type: "log", text });
+export async function runPipeline({ goal, cwd, adapter = 'auto', concurrency = 2, doVerify = true,
+  plannerAdapter, verifierAdapter, taskPlan, signal, attachments=[], attachmentSnapshot=[], policy = policySnapshot(), sourceRunId, log = () => {}, emit = () => {} }) {
+  const suppliedTasks = taskPlan === undefined ? null : prepareTaskPlan(taskPlan, { cwd, allowedAdapters: ADAPTERS.map(a => a.id) });
+  const abortError = () => {
+    const e = new Error('运行已取消，现场证据已保存', { cause: signal?.reason });
+    e.name = 'AbortError'; return e;
   };
-
-  // 0) 选执行器
+  const checkAbort = () => { if (signal?.aborted) throw abortError(); };
   let adapterId = adapter;
-  if (adapterId === "auto") {
-    const picked = await pickAdapter({ tag: "general" });
-    adapterId = picked?.id || "claude";
-    emit({ type: "status", text: `自动选择执行器：${adapterId}` });
+  if (adapterId === 'auto' && suppliedTasks?.every(t => t.adapterId)) {
+    const ids = new Set(suppliedTasks.map(t => t.adapterId));
+    adapterId = ids.size === 1 ? suppliedTasks[0].adapterId : 'mixed';
   }
-
-  const runCtx = createRun({ goal, adapter: adapterId, concurrency });
-
-  // 每个任务一有结论就落盘，不等整批跑完
+  checkAbort();
+  if (adapterId === 'auto') adapterId = (await pickAdapter({ tag: 'general' }))?.id || 'claude';
+  checkAbort();
+  const runCtx = createRun({ goal, adapter: adapterId, concurrency, cwd });
+  writeJson(path.join(runCtx.dir,'mandate.json'),{policy,sourceRunId:sourceRunId||null,attachments,attachmentSnapshot,cwd,goal,tasks:suppliedTasks});
+  const tasks = [], results = new Map(), verdicts = new Map();
+  let runError;
   const persist = (t, r) => {
-    writeJson(path.join(runCtx.dir, "tasks", `${t.id}.task.json`), t);
-    if (r) writeJson(path.join(runCtx.dir, "tasks", `${t.id}.result.json`), r);
+    writeJson(path.join(runCtx.dir, 'tasks', `${t.id}.task.json`), t);
+    if (r) writeJson(path.join(runCtx.dir, 'tasks', `${t.id}.result.json`), r);
   };
-
-  // 1) 规划
-  emit({ type: "status", text: "规划中…" });
-  log("① 规划中……");
-  const plan = await planTask({ goal, cwd, adapter: plannerAdapter });
-  writeRaw(runCtx, "plan.raw.txt", JSON.stringify(plan, null, 2));
-  if (plan.fallback) log("   ⚠ 规划器输出不可解析，退回单任务模式");
-
-  const tasks = plan.tasks.map((t) => makeTask({ ...t, cwd }));
-  writeJson(path.join(runCtx.dir, "plan.json"), tasks);
-  log(`   拆出 ${tasks.length} 个任务：`);
-  for (const t of tasks) log(`   - ${t.id}  ${t.title}`);
-  emit({ type: "plan", runId: runCtx.id, tasks: tasks.map((t) => ({ id: t.id, title: t.title })) });
-
-  // 2) 执行
-  log(`\n② 执行中……（${adapterId}）`);
-  const results = await executeAll({
-    tasks,
-    adapter: adapterId,
-    concurrency,
-    log: (m) => log("   " + m),
-    onTaskStart: (t) => persist(t),
-    onTaskDone: (t, r) => persist(t, r),
-  });
-
-  // 3) 验收
-  const verdicts = new Map();
-  if (doVerify) {
-    log("\n③ 验收中……");
-    for (const t of tasks) {
-      const r = results.get(t.id);
-      if (!r) continue;
-      emit({ type: "status", text: `验收 ${t.id}…` });
-      const v = await verify({ task: t, result: r.result, cwd, adapter: verifierAdapter });
-      verdicts.set(t.id, v);
-      if (r.result.status === TASK_STATUS.OK && v.verdict === "fail") {
-        r.result.status = TASK_STATUS.REJECTED;
-        t.status = TASK_STATUS.REJECTED;
-      } else if (r.result.status === TASK_STATUS.TIMEOUT && v.verdict === "pass") {
-        // 执行器超时，但产出经核实是对的：算完成
-        r.result.status = TASK_STATUS.OK;
-        t.status = TASK_STATUS.OK;
-        log(`   （${t.id} 执行器超时，但验收通过，判为完成）`);
-      } else if (r.result.status === TASK_STATUS.TIMEOUT && v.verdict === "fail") {
-        r.result.status = TASK_STATUS.REJECTED;
-        t.status = TASK_STATUS.REJECTED;
-        log(`   （${t.id} 执行器超时且验收未过，判为失败）`);
-      }
-      log(`   ${v.verdict === "pass" ? "✓" : "✗"} ${t.id}：${v.reason}`);
-      writeJson(path.join(runCtx.dir, "tasks", `${t.id}.verify.json`), v);
-      persist(t, r.result);
+  const persistPlan = () => writeJson(path.join(runCtx.dir, 'plan.json'), tasks);
+  async function execute(batch) {
+    emit({type:'phase',phase:'executing',needsUser:false,reason:null});
+    resolveUploads(cwd,attachments,attachmentSnapshot);
+    const batchResults = await executeAll({ tasks: batch, adapter: adapterId, concurrency, signal,
+      log, onTaskStart: t => persist(t), onTaskDone: (t, r, raw) => {
+        results.set(t.id, { task: t, result: r, raw });
+        writeRaw(runCtx, `${t.id}.raw.txt`, raw || '');
+        persist(t, r);
+      } });
+    for (const [id, entry] of batchResults) {
+      results.set(id, entry);
     }
+    resolveUploads(cwd,attachments,attachmentSnapshot);
+    checkAbort();
+    if ([...batchResults.values()].some(entry => entry.result.status === TASK_STATUS.CANCELLED)) throw abortError();
+    const interrupted = [...batchResults.values()].find(entry => entry.result.status === TASK_STATUS.INTERRUPTED);
+    if (interrupted) throw new Error(interrupted.result.summary || '执行进程停止失败');
   }
-
-  // 4) 改派一次
-  const allTasks = [...tasks];
-  if (doVerify) {
-    const retries = planRetries(tasks, results, verdicts, {});
-    if (retries.length) {
-      log(`\n④ 改派 ${retries.length} 个失败任务（最多再试一次）`);
+  async function accept(task) {
+    checkAbort();
+    const entry = results.get(task.id);
+    if (!entry) return;
+    emit({type:'phase',phase:'verifying',needsUser:false,reason:null});
+    emit({ type: 'status', text: `验收 ${task.id}…` });
+    const v = await verify({ task, result: entry.result, cwd, adapter: verifierAdapter, signal });
+    resolveUploads(cwd,attachments,attachmentSnapshot);
+    verdicts.set(task.id, v);
+    writeJson(path.join(runCtx.dir, 'tasks', `${task.id}.verify.json`), v);
+    if (signal?.aborted || v.cancelled || v.interrupted) {
+      task.status = entry.result.status = v.interrupted ? TASK_STATUS.INTERRUPTED : TASK_STATUS.CANCELLED;
+      entry.result.failure = { blockedAt: v.reason || '验收已取消', changed: '执行证据已保存', nextApproach: '续做时重新验收' };
+      persist(task, entry.result);
+      throw abortError();
+    }
+    const eligible = !entry.result.boundaryError && !entry.result.boundaryViolation?.length;
+    if (entry.result.status === TASK_STATUS.OK && v.verdict !== 'pass') task.status = entry.result.status = TASK_STATUS.REJECTED;
+    else if (entry.result.status === TASK_STATUS.TIMEOUT) {
+      task.status = entry.result.status = v.verdict === 'pass' && eligible ? TASK_STATUS.OK : TASK_STATUS.REJECTED;
+    }
+    persist(task, entry.result);
+    log(`${v.verdict === 'pass' ? '✓' : '✗'} ${task.id}：${v.reason}`);
+  }
+  try {
+    emit({ type: 'status', text: '规划中…' });
+    const plan = suppliedTasks ? { tasks: suppliedTasks, fallback: false, adapter: 'hermes-main' }
+      : await planTask({ goal, cwd, adapter: plannerAdapter });
+    writeRaw(runCtx, 'plan.raw.txt', JSON.stringify(plan, null, 2));
+    for (const spec of plan.tasks) {
+      const task = makeTask({ ...spec, cwd });
+      if (spec.adapterId) task.adapterId = spec.adapterId;
+      tasks.push(task);
+    }
+    // All pending contracts exist before the first adapter is dispatched.
+    persistPlan();
+    for (const task of tasks) persist(task);
+    writeJson(path.join(runCtx.dir,'mandate.json'),{policy,sourceRunId:sourceRunId||null,attachments,attachmentSnapshot,cwd,goal,tasks:tasks.map(t=>({...t}))});
+    checkAbort();
+    emit({ type: 'plan', runId: runCtx.id, tasks: tasks.map(t => ({ id: t.id, title: t.title })) });
+    await execute(tasks);
+    if (doVerify) {
+      for (const task of tasks) await accept(task);
+      checkAbort();
+      const retries = planRetries(tasks, results, verdicts, {});
+      // Persist the entire retry plan before starting any retry.
+      for (const { retry } of retries) { tasks.push(retry); persist(retry); }
+      persistPlan();
       for (const { original, retry } of retries) {
-        log(`   ↻ ${original.id} → ${retry.id}`);
-        emit({ type: "status", text: `改派 ${original.id} → ${retry.id}…` });
-        const rr = await executeAll({
-          tasks: [retry],
-          adapter: adapterId,
-          concurrency: 1,
-          log: (m) => log("     " + m),
-          onTaskStart: (t) => persist(t),
-          onTaskDone: (t, r) => persist(t, r),
-        });
-        const r2 = rr.get(retry.id);
-        if (!r2) continue;
-        results.set(retry.id, r2);
-        allTasks.push(retry);
-
-        const v2 = await verify({ task: retry, result: r2.result, cwd, adapter: verifierAdapter });
-        verdicts.set(retry.id, v2);
-        // 改派后验收不过，同样要改判——否则汇总会把失败说成成功
-        if (r2.result.status === TASK_STATUS.OK && v2.verdict === "fail") {
-          r2.result.status = TASK_STATUS.REJECTED;
-          retry.status = TASK_STATUS.REJECTED;
-        } else if (r2.result.status === TASK_STATUS.TIMEOUT && v2.verdict === "pass") {
-          r2.result.status = TASK_STATUS.OK;
-          retry.status = TASK_STATUS.OK;
-          log(`     （${retry.id} 执行器超时，但验收通过，判为完成）`);
-        }
-        log(`     ${v2.verdict === "pass" ? "✓" : "✗"} 改派后：${v2.reason}`);
-        writeJson(path.join(runCtx.dir, "tasks", `${retry.id}.verify.json`), v2);
-        persist(retry, r2.result);
+        checkAbort();
+        if(retry.retryDelayMs)await delay(retry.retryDelayMs,undefined,{signal});
+        emit({ type: 'status', text: `改派 ${original.id} → ${retry.id}…` });
+        await execute([retry]);
+        await accept(retry);
       }
     }
+    checkAbort();
+    return { runCtx, tasks, results, verdicts, summary: buildSummary(tasks, results, verdicts), adapter: adapterId };
+  } catch (e) {
+    runError = signal?.aborted || e?.name === 'AbortError' ? abortError() : e;
+    throw runError;
+  } finally {
+    const stopped = signal?.aborted || runError?.name === 'AbortError';
+    // Only this live run is finalized here. Old interrupted runs remain jobs' responsibility.
+    for (const task of tasks) {
+      if (task.status !== TASK_STATUS.PENDING && task.status !== TASK_STATUS.RUNNING) continue;
+      task.status = stopped ? TASK_STATUS.CANCELLED : TASK_STATUS.INTERRUPTED;
+      const result = makeResult({ status: task.status, summary: stopped ? '运行已取消' : '运行异常中断',
+        failure: { blockedAt: runError?.message || '运行中断', changed: '保留现场证据', nextApproach: '核查证据后续做' } });
+      results.set(task.id, { task, result });
+      persist(task, result);
+    }
+    const latest = new Map(tasks.map(task => [task.id.replace(/-r\d+$/, ''), task]));
+    const complete = [...latest.values()].every(task => task.status === TASK_STATUS.OK);
+    runCtx.meta = { ...runCtx.meta, sourceRunId:sourceRunId||null, attachments, attachmentSnapshot, policyVersion:policy?.version||null, finishedAt: new Date().toISOString(),
+      status: tasks.some(t => t.status === TASK_STATUS.INTERRUPTED) ? TASK_STATUS.INTERRUPTED
+        : stopped ? TASK_STATUS.CANCELLED : runError ? 'failed'
+        : complete ? 'ok' : 'failed',
+      error: runError?.message || (stopped ? '运行已取消' : !complete ? '存在未完成或未通过的任务' : null) };
+    writeJson(path.join(runCtx.dir, 'meta.json'), runCtx.meta);
   }
-
-  // 5) 收尾
-  writeJson(path.join(runCtx.dir, "meta.json"), {
-    ...runCtx.meta,
-    finishedAt: new Date().toISOString(),
-  });
-
-  const summary = buildSummary(allTasks, results, verdicts);
-  return { runCtx, tasks: allTasks, results, verdicts, summary, adapter: adapterId };
 }
 
 /** 把结果压成一段人话。 */

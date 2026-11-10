@@ -35,9 +35,13 @@ export async function runMagpie({
   prompt,
   model = "deepseek/deepseek-flash",
   timeoutMs = 120_000,
+  signal,
 }) {
   const started = Date.now();
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
   try {
+    combined.throwIfAborted();
     const res = await fetch(`${GATEWAY}/v1/chat/completions`, {
       method: "POST",
       headers: {
@@ -49,7 +53,7 @@ export async function runMagpie({
         messages: [{ role: "user", content: prompt }],
         stream: false,
       }),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: combined,
     });
 
     if (!res.ok) {
@@ -64,6 +68,7 @@ export async function runMagpie({
     }
 
     const json = await res.json();
+    combined.throwIfAborted();
     const text = json?.choices?.[0]?.message?.content ?? "";
     return {
       ok: true,
@@ -75,6 +80,8 @@ export async function runMagpie({
   } catch (e) {
     return {
       ok: false,
+      cancelled: Boolean(signal?.aborted),
+      timedOut: timeout.aborted && !signal?.aborted,
       text: "",
       raw: null,
       durationMs: Date.now() - started,

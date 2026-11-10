@@ -4,7 +4,12 @@
 runs/
 demo-workspace/
 node_modules/
+.agis/
 
 # 系统噪音
 Thumbs.db
 .DS_Store
+
+# Electron client: independent toolchain and generated Windows packages
+desktop/.cache/
+dist-desktop/

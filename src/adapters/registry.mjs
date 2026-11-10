@@ -1,12 +1,55 @@
 // 适配器注册表：AGIS 支持哪些 agent、每个有什么底牌，都在这里声明。
 // 加一个新 agent = 写一个 adapter 文件 + 在这里登记，不改主流程。
 
-import { runClaude } from "./claude.mjs";
-import { runCodex } from "./codex.mjs";
-import { probeQoder, runQoder } from "./qoder.mjs";
+import { resolveClaudeBin, runClaude } from "./claude.mjs";
+import { resolveCodexBin, runCodex } from "./codex.mjs";
+import { probeQoder, resolveQoderBin, runQoder } from "./qoder.mjs";
 import { probeDsh, runDsh } from "./dsh.mjs";
 import { probeMagpie, runMagpie } from "./magpie.mjs";
 import { runMock } from "./mock.mjs";
+import { localExecutable, modelHealth, settingsEnv } from "../settings.mjs";
+
+// runMagpie captures this environment at module load, not per health request.
+const magpieGateway = process.env.MAGPIE_URL || 'http://127.0.0.1:3425';
+
+function safeEndpoint(value) {
+  try {
+    const url = new URL(value);
+    if (!['http:', 'https:'].includes(url.protocol)) return 'unknown';
+    // Userinfo, query and fragment may contain credentials.
+    return `${url.origin}${url.pathname}`.replace(/\/$/, '');
+  } catch { return 'unknown'; }
+}
+
+function configurationFor(id, cwd) {
+  const capabilities = { modelOverride: false, endpointOverride: false, scopeSwitch: false };
+  if (['codex', 'claude', 'qoder', 'dsh'].includes(id)) {
+    return { source: 'native_cli_unread', model: 'unknown', endpoint: 'unknown',
+      capabilities: { ...capabilities, modelOverride: id === 'qoder' },
+      reason: '继承原生进程环境；未读取 CLI 配置或凭证文件，未验证登录、路由或计费方式' };
+  }
+  if (id === 'magpie') return {
+    source: 'adapter_module_environment_or_default', model: 'deepseek/deepseek-flash',
+    endpoint: safeEndpoint(`${magpieGateway}/v1/chat/completions`),
+    capabilities: { ...capabilities, modelOverride: true },
+    reason: '模型为 runMagpie 默认值，可由单次参数覆盖；网关地址在模块加载时固定，未验证上游实际模型',
+  };
+  if (id === 'hermes') {
+    try {
+      const env = settingsEnv(cwd);
+      const secrets = [env.AGIS_HERMES_API_KEY, process.env.MAGPIE_KEY].filter(Boolean);
+      const redact = value => secrets.reduce((text, secret) => text.split(secret).join('[redacted]'), String(value));
+      return { source: 'settingsEnv: project_settings > environment > adapter_default',
+        model: redact(env.AGIS_HERMES_MODEL), endpoint: redact(safeEndpoint(env.AGIS_HERMES_BASE_URL)),
+        capabilities: { ...capabilities, modelSettings: true, endpointSettings: true },
+        reason: 'Hermes 默认调用读取项目设置；显式 snapshotEnv 调用使用调用方快照；此处未验证实际模型调用' };
+    } catch {
+      return { source: 'settings_unavailable', model: 'unknown', endpoint: 'unknown', capabilities,
+        reason: '项目设置无法读取，未暴露原始内容' };
+    }
+  }
+  return { source: id === 'mock' ? 'local_mock' : 'unsupported', model: 'unknown', endpoint: 'unknown', capabilities };
+}
 
 /**
  * 每个 adapter 的契约：
@@ -25,24 +68,18 @@ export const ADAPTERS = [
     strengths: ["code", "review", "shell", "general"],
     run: runClaude,
     probe: async () => {
-      // 已知可用：本机 claude.exe 0.x 已登录
-      return { ok: true, reason: "本机 claude 二进制可用" };
+      return { ok: localExecutable(resolveClaudeBin()), reason: "只检查本地 CLI 文件；未验证登录或模型调用" };
     },
   },
   {
     id: "codex",
     name: "Codex",
-    // 经 Magpie 路由后烧的是 DeepSeek 按量额度，不再是 ChatGPT 订阅
-    quota: "api",
+    // runCodex does not override model/provider/endpoint; native billing is unknown.
+    quota: "unknown",
     strengths: ["code", "review", "refactor"],
     run: runCodex,
     probe: async () => {
-      // 真正的判据是 Magpie 网关在不在——它不在，Codex 又要回去撞 128 秒的 WebSocket 重试
-      const magpie = await probeMagpie();
-      if (!magpie.ok) {
-        return { ok: false, reason: "Magpie 网关没起（3425 不通），Codex 会退回慢通道" };
-      }
-      return { ok: true, reason: "经 Magpie 路由到 DeepSeek（按量计费）" };
+      return { ok: localExecutable(resolveCodexBin()), reason: "只检查本地 CLI 文件；原生配置未读取，模型、路由及登录状态未知" };
     },
   },
   {
@@ -114,15 +151,34 @@ export function getAdapter(id) {
 }
 
 /** 所有 adapter 的可用性体检。 */
-export async function healthCheck() {
+function localHealth(a) {
+  const binaries = { claude: resolveClaudeBin, codex: resolveCodexBin, qoder: resolveQoderBin, dsh: () => 'dsh', magpie: () => 'magpie' };
+  const installed = a.id === 'mock' || Boolean(binaries[a.id] && localExecutable(binaries[a.id]()));
+  const supported = !['workbuddy', 'trae'].includes(a.id);
+  return {
+    installation: { ok: installed, status: installed ? 'installed' : 'missing', reason: installed ? '已找到本地文件，未验证登录或模型调用' : '未找到本地可执行文件' },
+    connection: { ok: null, status: 'untested', checkedAt: null },
+    actualCall: { ok: null, status: 'untested', checkedAt: null },
+    ok: a.id === 'mock',
+    reason: !supported ? '未接通程序化接口' : installed ? '本地已安装；连接与实际调用尚未验证' : '未找到本地可执行文件',
+  };
+}
+
+export async function healthCheck(cwd = process.cwd()) {
   const out = [];
   for (const a of ADAPTERS) {
     try {
-      const r = await a.probe();
-      out.push({ id: a.id, name: a.name, quota: a.quota, ok: r.ok, reason: r.reason });
+      const r = localHealth(a);
+      out.push({ id: a.id, name: a.name, quota: a.quota, ...r, configuration: configurationFor(a.id, cwd) });
     } catch (e) {
-      out.push({ id: a.id, name: a.name, quota: a.quota, ok: false, reason: String(e.message || e) });
+      out.push({ id: a.id, name: a.name, quota: a.quota, ...localHealth({ id: 'unavailable' }), ok: false, reason: '本地检查失败', configuration: configurationFor(a.id, cwd) });
     }
+  }
+  try {
+    const health = modelHealth(cwd);
+    out.push({ id: 'hermes', name: 'Hermes 主控', quota: 'api', ...health, ok: health.actualCall.ok === true, reason: health.actualCall.status === 'untested' ? health.installation.reason : health.actualCall.ok ? '最近实际调用成功' : health.actualCall.error, configuration: configurationFor('hermes', cwd) });
+  } catch {
+    out.push({ id: 'hermes', name: 'Hermes 主控', quota: 'api', ...localHealth({ id: 'unavailable' }), reason: '模型设置或健康记录无法读取', configuration: configurationFor('hermes', cwd) });
   }
   return out;
 }

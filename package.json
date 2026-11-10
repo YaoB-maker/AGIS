@@ -12,7 +12,11 @@
     "run": "node agis.mjs run",
     "doctor": "node agis.mjs doctor",
     "web": "node agis.mjs web",
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --test tests/*.test.mjs",
+    "desktop": "npm --prefix desktop start",
+    "desktop:install": "npm --prefix desktop ci --cache desktop/.cache/npm --registry=https://registry.npmjs.org",
+    "desktop:build": "node desktop/build.mjs",
+    "test:desktop": "node --test --test-isolation=none tests/desktop*.test.mjs"
   },
   "engines": {
     "node": ">=20"

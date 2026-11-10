@@ -4,10 +4,11 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { createHash } from "node:crypto";
 
 const IGNORE_DIRS = new Set([
   "node_modules", ".git", ".svn", ".hg", "__pycache__", ".venv", "venv",
-  "dist", "build", ".next", ".cache", "runs", "demo-workspace",
+  "dist", "dist-desktop", "build", ".next", ".cache", ".agis", "runs", "demo-workspace",
 ]);
 
 /**
@@ -36,8 +37,10 @@ export function snapshot(root, { maxFiles = 8000, maxDepth = 8 } = {}) {
         walk(full, depth + 1);
       } else if (e.isFile()) {
         try {
-          const st = fs.statSync(full);
-          out.set(path.relative(base, full).replace(/\\/g, "/"), `${st.size}:${Math.round(st.mtimeMs)}`);
+          const st = fs.statSync(full, { bigint: true });
+          // 小型源码不能仅靠时间戳：极快等长写入可能共享同一时间刻度。
+          const digest = st.size <= 262144n ? createHash('sha256').update(fs.readFileSync(full)).digest('hex') : '';
+          out.set(path.relative(base, full).replace(/\\/g, "/"), `${st.size}:${st.mtimeNs}:${digest}`);
         } catch {
           /* 读不到就跳过 */
         }

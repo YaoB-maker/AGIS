@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "expected": {
+    "hermes": "v0.22.5+1606.ge82bf01",
+    "commit": "e82bf01",
+    "python": "3.14",
+    "sdk": "2"
+  },
+  "sdkDistribution": "openai",
+  "baselineEvidence": "User supplied previously verified baseline; not a current runtime test.",
+  "requiresManualTest": true
+}

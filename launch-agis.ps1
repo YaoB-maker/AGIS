@@ -1,0 +1,96 @@
+param(
+    [ValidateRange(1, 65535)][int]$Port = 5180,
+    [switch]$NoOpen,
+    [switch]$Demo
+)
+
+$ErrorActionPreference = 'Stop'
+$projectRoot = $PSScriptRoot
+
+function Test-AgisIdentity([string]$Url) {
+    try {
+        $response = Invoke-WebRequest -Uri "$Url/api/identity" -Method Get -UseBasicParsing -TimeoutSec 2 -MaximumRedirection 0
+        if ($response.StatusCode -ne 200) { return $false }
+        return (($response.Content | ConvertFrom-Json).app -ceq 'agis')
+    } catch { return $false }
+}
+
+function Test-LocalPort([int]$Value) {
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+        $pending = $client.BeginConnect('127.0.0.1', $Value, $null, $null)
+        if (-not $pending.AsyncWaitHandle.WaitOne(500)) { return $false }
+        $client.EndConnect($pending)
+        return $true
+    } catch { return $false }
+    finally { $client.Dispose() }
+}
+
+function Open-AgisWindow([string]$Url) {
+    $candidates = @(
+        "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
+        "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe",
+        "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
+        "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe",
+        "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe"
+    )
+    $browser = $candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    # This is the visible app window requested by the user; the service stays hidden.
+    if ($browser) { Start-Process -FilePath $browser -ArgumentList "--app=$Url", '--window-size=1400,880' | Out-Null }
+    else { Start-Process $Url | Out-Null }
+}
+
+try {
+    $nodeCommand = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $nodeCommand) { throw 'Node.js 20+ is required. Install Node.js and restart this launcher.' }
+    $nodeExe = $nodeCommand.Source
+    $nodeVersion = & $nodeExe -p 'process.versions.node'
+    if ($LASTEXITCODE -ne 0 -or [int]($nodeVersion.Split('.')[0]) -lt 20) { throw 'Node.js 20+ is required.' }
+
+    Push-Location -LiteralPath $projectRoot
+    try {
+        if ($Demo) {
+            & $nodeExe (Join-Path $projectRoot 'agis.mjs') demo
+            if ($LASTEXITCODE -ne 0) { throw 'AGIS demo failed.' }
+            exit 0
+        }
+        & $nodeExe (Join-Path $projectRoot 'agis.mjs') launch-check
+        if ($LASTEXITCODE -ne 0) { throw 'AGIS configuration check failed. See the message above and .env.example.' }
+    } finally { Pop-Location }
+
+    $url = "http://127.0.0.1:$Port"
+    if (Test-LocalPort $Port) {
+        if (-not (Test-AgisIdentity $url)) { throw "Port $Port is occupied; GET /api/identity did not confirm app=agis. Use -Port or stop the other application." }
+        Write-Host "Reusing AGIS: $url"
+    } else {
+        $logDir = Join-Path $projectRoot '.agis'
+        New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+        $stamp = [Guid]::NewGuid().ToString('N')
+        $outLog = Join-Path $logDir "launch-$stamp.out.log"
+        $errLog = Join-Path $logDir "launch-$stamp.err.log"
+        # Quote the script path because Start-Process joins ArgumentList into a Windows command line.
+        $service = Start-Process -FilePath $nodeExe -ArgumentList ('"' + (Join-Path $projectRoot 'agis.mjs') + '"'), 'web', '--no-open', '--port', $Port -WorkingDirectory $projectRoot -WindowStyle Hidden -RedirectStandardOutput $outLog -RedirectStandardError $errLog -PassThru
+        $ready = $false
+        $deadline = [DateTime]::UtcNow.AddSeconds(15)
+        while ([DateTime]::UtcNow -lt $deadline) {
+            if (Test-AgisIdentity $url) { $ready = $true; break }
+            $service.Refresh()
+            if ($service.HasExited) { break }
+            Start-Sleep -Milliseconds 250
+        }
+        if (-not $ready) {
+            # Stop only the process created by this invocation, never an existing listener.
+            $service.Refresh()
+            if (-not $service.HasExited) { Stop-Process -Id $service.Id -ErrorAction SilentlyContinue }
+            throw "AGIS did not become ready (app=agis required). Logs: $outLog ; $errLog"
+        }
+        $service.Refresh()
+        if (-not $service.HasExited) { Set-Content -LiteralPath (Join-Path $logDir "web-$Port.pid") -Value $service.Id -Encoding ascii }
+        Write-Host "AGIS ready: $url"
+    }
+    if (-not $NoOpen) { Open-AgisWindow $url }
+    exit 0
+} catch {
+    [Console]::Error.WriteLine($_.Exception.Message)
+    exit 1
+}

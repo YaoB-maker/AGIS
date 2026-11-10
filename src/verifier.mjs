@@ -35,18 +35,22 @@ ${task.acceptance.map((a, i) => `${i + 1}. ${a}`).join("\n")}
 {"verdict":"fail","reason":"具体哪一条没过，为什么"}`;
 
 /** 验收一个结果，返回 {verdict, reason, by} */
-export async function verify({ task, result, cwd = task.cwd, timeoutMs = 120_000, adapter = DEFAULT_VERIFIER }) {
+export async function verify({ task, result, cwd = task.cwd, timeoutMs = 120_000, adapter = DEFAULT_VERIFIER, signal }) {
+  if (signal?.aborted) return { verdict: 'fail', reason: '验收已取消', by: 'skip', cancelled: true };
   // 执行者已经失败的任务，不用再验——直接沿用失败结论
-  if (result.status === "failed") {
+  if (!["ok", "timeout"].includes(result.status) || result.boundaryViolation?.length || result.boundaryError) {
     return { verdict: "fail", reason: "执行者自报失败，无需复验", by: "skip" };
   }
   let res;
   try {
     const ad = getAdapter(adapter);
-    res = await ad.run({ prompt: VERIFIER_PROMPT({ task, result }), cwd, timeoutMs });
+    res = await ad.run({ prompt: VERIFIER_PROMPT({ task, result }), cwd, timeoutMs, signal });
   } catch (e) {
-    return { verdict: "fail", reason: `验收器不可用：${e.message || e}`, by: adapter };
+    return { verdict: "fail", reason: `验收器不可用：${e.message || e}`, by: adapter, cancelled: Boolean(signal?.aborted) };
   }
+  if (res?.interrupted) return { verdict: 'fail', reason: res.error || '验收进程停止失败', by: adapter, interrupted: true, cancelled: Boolean(res.cancelled || signal?.aborted) };
+  if (signal?.aborted || res?.cancelled) return { verdict: 'fail', reason: '验收已取消', by: adapter, cancelled: true };
+  if (!res?.ok) return { verdict: 'fail', reason: `验收器执行失败：${res?.error || '未成功返回'}`, by: adapter };
   const parsed = parseVerdict(res.text);
   if (!parsed) {
     return { verdict: "fail", reason: "验收员没有给出可解析的结论（视为未通过）", by: adapter };

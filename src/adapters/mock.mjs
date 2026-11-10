@@ -14,12 +14,18 @@ export function configureMock(opts = {}) {
  * @param {object} p.task 任务契约
  * @param {number} [p.failRate] 模拟失败率，默认 0
  */
-export async function runMock({ task, failRate = 0 }) {
+export async function runMock({ task, failRate = 0, signal }) {
   const started = Date.now();
   const forced = OPTIONS.failFirstIds.has(task.id) && task.attempt === 1;
   const willFail = forced || Math.random() < failRate;
   // 用真实延迟而不是忙等：这样并发调度的行为在日志里看得见
-  await new Promise((r) => setTimeout(r, 300 + Math.random() * 500));
+  await new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
+    const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve(); };
+    const timer = setTimeout(done, 300 + Math.random() * 500);
+    signal?.addEventListener('abort', done, { once: true });
+  });
+  if (signal?.aborted) return { ok: false, text: '', raw: null, durationMs: Date.now() - started, cancelled: true, error: '已取消' };
 
   if (willFail) {
     return {

@@ -1,0 +1,18 @@
+import fs from 'node:fs';import path from 'node:path';import crypto from 'node:crypto';
+export const UPLOAD_LIMIT=20*1024*1024;
+const TEXT=new Set(['.txt','.md','.csv','.json','.yaml','.yml','.xml','.html','.svg','.js','.mjs','.ts','.tsx','.jsx','.py','.css','.sql','.log']);
+const DOC=new Set(['.pdf','.docx','.xlsx']);const IMAGES=new Set(['.png','.jpg','.jpeg','.webp','.gif']);
+const digest=b=>crypto.createHash('sha256').update(b).digest('hex');
+function safe(cwd,relative){let current=path.resolve(cwd);for(const part of relative.split('/')){current=path.join(current,part);if(fs.existsSync(current)&&fs.lstatSync(current).isSymbolicLink())throw new Error('附件存储路径不能包含链接');}return current;}
+function record(cwd,id){if(typeof id!=='string'||! /^[a-f0-9-]{36}$/.test(id))throw new Error('附件标识无效');const dir=safe(cwd,'.agis/uploads/'+id);const meta=JSON.parse(fs.readFileSync(safe(cwd,'.agis/uploads/'+id+'/meta.json'),'utf8'));if(meta.id!==id||meta.relativePath!=='.agis/uploads/'+id+'/original'+path.extname(meta.name).toLowerCase())throw new Error('附件记录无效');const file=safe(cwd,meta.relativePath);if(fs.statSync(file).size>UPLOAD_LIMIT)throw new Error('附件大小无效');const data=fs.readFileSync(file);if(digest(data)!==meta.sha256)throw new Error('附件内容已变更，请重新上传');return {meta,data};}
+export async function saveUpload(cwd,name,stream,{maxBytes=UPLOAD_LIMIT}={}){
+ if(typeof name!=='string'||!name.trim()||name.length>160||/[\\/<>:"|?*\x00-\x1f]/.test(name)||/[ .]$/.test(name)||/^\.|^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name))throw new Error('文件名无效');
+ const ext=path.extname(name).toLowerCase();if(!TEXT.has(ext)&&!DOC.has(ext)&&!IMAGES.has(ext))throw new Error('暂不支持此文件类型');
+ const id=crypto.randomUUID(),relativePath='.agis/uploads/'+id+'/original'+ext,dir=safe(cwd,'.agis/uploads/'+id);fs.mkdirSync(dir,{recursive:true});const file=safe(cwd,relativePath);let bytes=0;const chunks=[];
+ try{for await(const chunk of stream){const data=Buffer.from(chunk);bytes+=data.length;if(bytes>Math.min(maxBytes,UPLOAD_LIMIT))throw new Error('单个文件不能超过20MB');chunks.push(data);}if(!bytes)throw new Error('不能上传空文件');const data=Buffer.concat(chunks);let textAvailable=false;if(TEXT.has(ext)){try{const text=new TextDecoder('utf-8',{fatal:true}).decode(data);textAvailable=!text.includes('\0');}catch{}}
+ const meta={id,name,size:bytes,type:IMAGES.has(ext)?'image':DOC.has(ext)?'document':'text',relativePath,textAvailable,extractionStatus:textAvailable?'text_ready':'executor_required',sha256:digest(data),uploadedAt:new Date().toISOString()};fs.writeFileSync(file,data,{flag:'wx'});fs.writeFileSync(path.join(dir,'meta.json'),JSON.stringify(meta),{flag:'wx'});return meta;
+ }catch(error){for(const item of ['meta.json','original'+ext]){const target=path.join(dir,item);try{fs.unlinkSync(target);}catch{}}try{fs.rmdirSync(dir);}catch{}throw error;}
+}
+export function readUpload(cwd,id){const {meta,data}=record(cwd,id);return {...meta,textExcerpt:meta.textAvailable?new TextDecoder().decode(data.subarray(0,24000)):null};}
+export function resolveUploads(cwd,ids=[],expected=[]){if(!Array.isArray(ids)||ids.length>8||new Set(ids).size!==ids.length)throw new Error('每项工作最多8个不同附件');return ids.map(id=>{const input=readUpload(cwd,id);const pinned=expected.find(a=>a.id===id);if(expected.length&&(!pinned||pinned.sha256!==input.sha256||pinned.relativePath!==input.relativePath))throw new Error('附件与提交时快照不符，内容已变更');return input;});}
+export function listUploads(cwd){const dir=safe(cwd,'.agis/uploads');if(!fs.existsSync(dir))return [];return fs.readdirSync(dir).filter(id=>/^[a-f0-9-]{36}$/.test(id)).flatMap(id=>{try{return [record(cwd,id).meta];}catch{return [];}});}

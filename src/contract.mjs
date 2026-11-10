@@ -5,6 +5,8 @@
 export const TASK_STATUS = {
   PENDING: "pending",
   RUNNING: "running",
+  CANCELLED: "cancelled",
+  INTERRUPTED: "interrupted",
   OK: "ok",
   FAILED: "failed", // worker 自己承认失败，且给了三件套
   TIMEOUT: "timeout", // 执行器没正常退出，但已经产生了改动——交验收判定
