@@ -83,3 +83,31 @@ test("没有改动时两边都空", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("边界快照覆盖构建目录，内部证据保持排除，截断明确标记不完整", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agis-guard-"));
+  try {
+    for (const name of [".agis", "runs", "dist", "build"]) {
+      fs.mkdirSync(path.join(dir, name));
+      fs.writeFileSync(path.join(dir, name, "before.txt"), "before");
+    }
+    const before = snapshot(dir);
+    for (const name of [".agis", "runs", "dist", "build"]) {
+      fs.writeFileSync(path.join(dir, name, "before.txt"), "after");
+    }
+    const after = snapshot(dir);
+    const boundary = checkBoundary(before, after, ["out.txt"]);
+    assert.equal(before.complete, true);
+    assert.equal(after.complete, true);
+    assert.deepEqual(boundary.outside, [
+      "build/before.txt",
+      "dist/before.txt",
+    ]);
+
+    const capped = snapshot(dir, { maxFiles: 1 });
+    assert.equal(capped.complete, false);
+    assert.match(capped.incompleteReason, /maxFiles/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

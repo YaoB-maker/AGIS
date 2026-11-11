@@ -278,7 +278,7 @@ test('主控实际 prompt 标记长文本截断，保留短文本，未解析文
   const { cwd } = workspace(t);
   const inputs = await Promise.all([
     upload(cwd, 'short.txt', '完整短文本'),
-    upload(cwd, 'edge.txt', 'A'.repeat(6000)),
+    upload(cwd, 'edge.txt', 'A'.repeat(1500)),
     upload(cwd, 'long.txt', 'A'.repeat(7000) + 'TAIL_REQUIREMENT'),
     upload(cwd, 'chinese.txt', '中'.repeat(9000) + '尾部要求'),
     upload(cwd, 'document.pdf', '%PDF-1.7 local fixture, not parsed'),
@@ -299,10 +299,10 @@ test('主控实际 prompt 标记长文本截断，保留短文本，未解析文
   const [short, edge, long, chinese, pdf] = context.attachments;
   assert.equal(short.textExcerpt, '完整短文本');
   assert.equal(short.excerptTruncated, false);
-  assert.equal(edge.textExcerpt.length, 6000);
+  assert.equal(edge.textExcerpt.length, 1500);
   assert.equal(edge.excerptTruncated, false);
   for (const input of [long, chinese]) {
-    assert.equal(input.textExcerpt.length, 6000);
+    assert.equal(input.textExcerpt.length, 1500);
     assert.equal(input.excerptTruncated, true);
   }
   assert.ok(!captured.prompt.includes('TAIL_REQUIREMENT'));

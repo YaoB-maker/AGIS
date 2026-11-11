@@ -1,7 +1,10 @@
 /**
  * Read-only artifact previews. Scope: this module and tests/artifacts.test.mjs.
  * No execution, historical snapshot recovery, binary downloads or model calls.
- * Both APIs are synchronous; callers may also await them.
+ * All APIs are synchronous; callers may also await them.
+ * describeArtifactAvailability(cwd, runId) -> {status,reason,claimedCount,observedCount,availableCount}
+ *   Counts deduplicate nonempty persisted path strings across valid tasks (slash
+ *   normalized); they describe records only and never authorize file access.
  *
  * listArtifacts(cwd, runId) -> [{path,kind,size,verification,taskId,available,reason}]
  *   Missing/unsafe run: []; malformed task/result: ignored. Only persisted host
@@ -128,18 +131,30 @@ function runContext(cwd, runId) {
   return { root, base, cwd: path.resolve(cwd) };
 }
 
-function candidates(ctx) {
+function taskRecords(ctx) {
   let names;
   try { names = fs.readdirSync(safeStat(ctx.root, `${ctx.base}/tasks`).file).sort(); }
-  catch { return []; }
-  const out = new Map();
+  catch { return { records: [], unavailable: true }; }
+  const records = [];
+  let unavailable = false;
   for (const name of names) {
     if (!name.endsWith('.task.json')) continue;
     const id = name.slice(0, -'.task.json'.length);
     if (!relative(id) || id.includes('/')) continue;
     const task = record(ctx.root, `${ctx.base}/tasks/${name}`);
     const result = record(ctx.root, `${ctx.base}/tasks/${id}.result.json`);
-    if (!task || task.id !== id || typeof task.cwd !== 'string' || path.resolve(task.cwd) !== ctx.cwd) continue;
+    if (!task || task.id !== id || typeof task.cwd !== 'string' || path.resolve(task.cwd) !== ctx.cwd || !result) {
+      unavailable = true;
+      continue;
+    }
+    records.push({ id, task, result });
+  }
+  return { records, unavailable };
+}
+
+function candidates(ctx) {
+  const out = new Map();
+  for (const { id, task, result } of taskRecords(ctx).records) {
     const observed = result?.evidence?.observedChanges;
     if (!Array.isArray(observed)) continue;
     for (const raw of observed) {
@@ -198,6 +213,33 @@ export function listArtifacts(cwd, runId) {
     }
   }
   return out;
+}
+
+/** Descriptive only: historical claims cannot create preview permissions. */
+export function describeArtifactAvailability(cwd, runId) {
+  const counts = { claimedCount: 0, observedCount: 0, availableCount: 0 };
+  let ctx;
+  try { ctx = runContext(cwd, runId); } catch { /* Report invalid versions structurally. */ }
+  if (!ctx) return { status: 'unavailable', reason: '运行版本不存在或证据不可用。', ...counts };
+  const { records, unavailable } = taskRecords(ctx);
+  const claimed = new Set(), observed = new Set();
+  const count = (values, target) => {
+    if (Array.isArray(values)) for (const value of values) {
+      if (typeof value === 'string' && value.trim()) target.add(value.replace(/\\/g, '/'));
+    }
+  };
+  for (const { result } of records) {
+    count(result?.evidence?.changedFiles, claimed);
+    count(result?.evidence?.observedChanges, observed);
+  }
+  counts.claimedCount = claimed.size;
+  counts.observedCount = observed.size;
+  counts.availableCount = listArtifacts(cwd, runId).filter(item => item.available).length;
+  if (counts.availableCount) return { status: 'available', reason: CURRENT, ...counts };
+  if (counts.observedCount) return { status: 'unavailable', reason: '已有主机变更记录，但文件不存在、超出可预览范围或不支持预览。', ...counts };
+  if (counts.claimedCount) return { status: 'unobserved', reason: '执行器声明了产物，但缺少主机变更证据；无法预览或补认历史文件。', ...counts };
+  if (unavailable) return { status: 'unavailable', reason: '任务或结果证据缺失、损坏或不可读取。', ...counts };
+  return { status: 'no_artifacts', reason: '该运行没有记录产物声明或主机变更。', ...counts };
 }
 
 /** Current bytes only; throws a coded Error for unavailable/unknown versions. */

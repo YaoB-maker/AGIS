@@ -6,6 +6,7 @@ import path from 'node:path';
 import childProcess from 'node:child_process';
 import net from 'node:net';
 import { syncBuiltinESMExports } from 'node:module';
+import {fileURLToPath} from 'node:url';
 
 // Contract: AGENTS.md SHA256 8947209F4C861D03042CC2B57AD683DD9DF7EF592E4D85AA7BDC2C08FC99C7A5
 // Scope: runtime-compat, adapter registry, this test, config/hermes-compat.json.
@@ -104,6 +105,10 @@ test('compatibility and health cannot spawn, connect, fetch, write or read nativ
   for (const name of ['writeFileSync', 'mkdirSync', 'renameSync']) t.mock.method(fs, name, forbid(name));
   const originalRead = fs.readFileSync;
   t.mock.method(fs, 'readFileSync', function(file, ...args) {
+    // A managed checkout may itself live under .codex/worktrees; its bundled
+    // compatibility baseline is source, not a native CLI credential file.
+    const asset=new URL('../config/hermes-compat.json',import.meta.url);
+    if(String(file)===String(asset)||path.resolve(String(file))===path.resolve(fileURLToPath(asset)))return originalRead.call(this,file,...args);
     if (/[\\/](?:\.codex|\.claude|\.qoder)[\\/]|(?:auth|credentials)\.json$/i.test(String(file))) return forbid('native credentials')();
     return originalRead.call(this, file, ...args);
   });

@@ -4,11 +4,13 @@
 runs/
 demo-workspace/
 node_modules/
+.worktrees/
 .agis/
 
 # 系统噪音
 Thumbs.db
 .DS_Store
+.playwright-mcp/
 
 # WebView2 client: local SDK cache and generated Windows packages
 desktop/.cache/

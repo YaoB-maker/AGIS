@@ -29,9 +29,11 @@ ${cwd}
 {"tasks":[{"id":"t1","title":"短标题","goal":"完整背景和目标","acceptance":["检查项1","检查项2"],"allowedPaths":["相对路径前缀"]}]}`;
 
 /** 拆任务。返回 {tasks, fallback, adapter} */
-export async function planTask({ goal, cwd, timeoutMs = 180_000, adapter = DEFAULT_PLANNER }) {
+export async function planTask({ goal, cwd, timeoutMs = 180_000, adapter = DEFAULT_PLANNER, signal }) {
+  signal?.throwIfAborted();
   const ad = getAdapter(adapter);
-  const res = await ad.run({ prompt: PLANNER_PROMPT(goal, cwd), cwd, timeoutMs });
+  const res = await ad.run({ prompt: PLANNER_PROMPT(goal, cwd), cwd, timeoutMs, signal });
+  signal?.throwIfAborted();
   let parsed = parsePlan(res.text);
   if (!parsed) {
     // 重试一次，明确要求"上次格式不对"
@@ -41,7 +43,9 @@ export async function planTask({ goal, cwd, timeoutMs = 180_000, adapter = DEFAU
         "\n\n上次的输出不是合法 JSON。这次只输出 JSON 本体，第一个字符必须是 {。",
       cwd,
       timeoutMs,
+      signal,
     });
+    signal?.throwIfAborted();
     parsed = parsePlan(retry.text);
   }
   if (!parsed) {

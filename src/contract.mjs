@@ -13,7 +13,28 @@ export const TASK_STATUS = {
   REJECTED: "rejected", // worker 说成功，但验收没过
 };
 
-const ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+const ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+
+export function taskBaseId(id) {
+  let base = String(id || '');
+  while (true) {
+    const next = base.replace(/-relay\d+$/i, '').replace(/-r\d+$/i, '');
+    if (next === base) return base;
+    base = next;
+  }
+}
+
+function normalizeExecutionSource(source) {
+  if (!source || typeof source !== 'object') return null;
+  return {
+    candidateId: source.candidateId == null ? null : String(source.candidateId),
+    adapterId: source.adapterId == null ? null : String(source.adapterId),
+    providerId: source.providerId == null ? null : String(source.providerId),
+    accountId: source.accountId == null ? null : String(source.accountId),
+    modelId: source.modelId == null ? null : String(source.modelId),
+    identityVerified: source.identityVerified === true,
+  };
+}
 
 /**
  * 构造一个任务契约。
@@ -42,6 +63,11 @@ export function makeTask(spec) {
     status: TASK_STATUS.PENDING,
     attempt: Number(spec.attempt) > 0 ? Number(spec.attempt) : 1,
   };
+  if (typeof spec.adapterId === 'string' && spec.adapterId) task.adapterId = spec.adapterId;
+  if (typeof spec.relayOf === 'string' && spec.relayOf) task.relayOf = spec.relayOf;
+  if (typeof spec.relayRole === 'string' && spec.relayRole) task.relayRole = spec.relayRole;
+  if (typeof spec.originalAdapterId === 'string' && spec.originalAdapterId) task.originalAdapterId = spec.originalAdapterId;
+  if (Array.isArray(spec.executionSource)) task.executionSource = spec.executionSource.map(normalizeExecutionSource).filter(Boolean);
   validateTask(task);
   return task;
 }

@@ -6,6 +6,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { startServer } from '../src/web/server.mjs';
 import { buildHermesInvocation } from '../src/adapters/hermes.mjs';
+import { PAGE } from '../src/web/ui.mjs';
 
 async function fixture(t, overrides = {}) {
   const cwd=fs.mkdtempSync(path.join(os.tmpdir(),'agis-rules-http-'));
@@ -105,4 +106,16 @@ test('UI 经验来源转义、候选标签与恢复前确认；活动时只读�
   await b.run('confirmLearningRestore()');assert.equal(b.calls.filter(c=>c.url==='/api/learning/versions/v1/restore'&&c.options.method==='POST').length,1);
   b.run("mergeJob({id:'work',status:'running',events:[]})");await b.run('openLearningVersions()');await b.run("requestLearningRestore('v1')");await b.run('confirmLearningRestore()');
   assert.equal(b.calls.filter(c=>c.options.method==='POST').length,1);
+});
+
+test('设置页包含 Agent 接力区域和固定额度顺序入口',()=>{
+  assert.match(PAGE,/Agent 接力/);
+  assert.match(PAGE,/id="relay-enabled"/);
+  assert.match(PAGE,/id="relay-inventory"/);
+});
+
+test('宽松身份模式只显示 Provider 级独立，不冒充可信身份验收',()=>{
+  const app=fs.readFileSync(new URL('../src/web/app.js',import.meta.url),'utf8');
+  assert.match(app,/Provider 级独立验收通过/);
+  assert.match(app,/账户身份未验证/);
 });

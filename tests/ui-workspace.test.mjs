@@ -26,6 +26,63 @@ function browser() {
   return {get,calls,sources,storage,run:code=>vm.runInContext(code,context),respond:fn=>{respond=fn;}};
 }
 
+test('模型分组不可用不能被接力解释中的 balance 误报为余额不足',()=>{
+  const b=browser();
+  const error='HTTP 404: Model "gpt-sol-6.1" is not available for this group; failure category unknown is not balance';
+  assert.match(b.run(`describeError(${JSON.stringify(error)})`),/模型.*不可用/);
+  assert.doesNotMatch(b.run(`describeError(${JSON.stringify(error)})`),/余额不足/);
+});
+
+test('运行工作持续展示阶段、耗时及最近活动并转义工具名',()=>{
+  const b=browser();
+  b.run(`mergeJob({id:'active',status:'running',phase:'executing',startedAt:new Date(Date.now()-12000).toISOString(),events:[{eventId:1,type:'log',text:'正在运行测试 <script>',time:new Date().toISOString()}]})`);
+  assert.match(b.get('chat-log').innerHTML,/已运行.*12.*秒/);
+  assert.match(b.get('chat-log').innerHTML,/最近活动/);
+  assert.match(b.get('chat-log').innerHTML,/等待.*不能确认/);
+  assert.doesNotMatch(b.get('chat-log').innerHTML,/<script>/);
+});
+
+test('原生会话实时答复与待回应问题可见，问题已解决后不再出现，所有文本转义',()=>{
+  const b=browser();
+  b.run(`mergeJob({id:'native',status:'running',phase:'waiting_user',events:[{eventId:1,type:'native_delta',text:'正在读取<file>'},{eventId:2,type:'native_request',promptId:'p',kind:'clarify',text:'目录<x>',choices:[]}]})`);
+  assert.match(b.get('chat-log').innerHTML,/Hermes 实时答复/);assert.match(b.get('chat-log').innerHTML,/发送回答/);assert.match(b.get('chat-log').innerHTML,/目录&lt;x&gt;/);
+  b.run(`receiveEvent('native',{eventId:3,type:'native_settled',promptId:'p'})`);
+  assert.doesNotMatch(b.get('chat-log').innerHTML,/发送回答/);
+  b.run(`renderModelSettings({nativeHermes:true,model:'native-model'})`);
+  assert.equal(b.get('settings-form').hidden,true);assert.match(b.get('model-options').innerHTML,/沿用 Hermes/);
+});
+
+test('工作区选择成功显示完整目录；取消选择保留目录，选择期间禁止发送任务',async()=>{
+  const b=browser();b.run('recovering=false');
+  b.respond(url=>({selectedPath:'D:\\中文项目',recent:['D:\\中文项目'],cancelled:url.endsWith('/pick')}));
+  await b.run(`changeChatWorkspace('D:\\\\中文项目')`);
+  assert.match(b.get('chat-workspace-current').textContent,/中文项目/);
+  await b.run(`changeChatWorkspace(null,{pick:true})`);
+  assert.match(b.get('chat-workspace-current').textContent,/中文项目/);
+  b.run(`chatWorkspaceLoading=true;syncBusy()`);assert.equal(b.get('send-btn').disabled,true);
+  const before=b.calls.length;await b.run(`submitWork('不应提交')`);assert.equal(b.calls.length,before);
+});
+
+test('运行中澄清可直接从主输入框回答，暂停接单也不阻止当前回应，不新建工作',async()=>{
+  const b=browser();b.run(`recovering=false;control.paused=true;mergeJob({id:'question',status:'running',phase:'waiting_user',events:[{eventId:1,type:'native_request',promptId:'p1',kind:'clarify',text:'选哪个目录',choices:[]}]})`);
+  assert.equal(b.get('chat-input').disabled,false);assert.equal(b.get('send-btn').disabled,false);
+  assert.match(b.get('composer-hint').textContent,/回答/);
+  b.get('chat-input').value='使用中文目录';await b.run('send()');
+  const posts=b.calls.filter(c=>c.options.method==='POST');assert.equal(posts.length,1);
+  assert.equal(posts[0].url,'/api/jobs/question/respond');assert.deepEqual(JSON.parse(posts[0].options.body),{promptId:'p1',answer:'使用中文目录'});
+  assert.equal(b.get('chat-input').value,'');
+});
+
+test('运行中普通输入保留草稿，回答失败不清空，权限请求不把自由文本当授权',async()=>{
+  const b=browser();b.run(`recovering=false;mergeJob({id:'question',status:'running',events:[]})`);
+  b.get('chat-input').value='这是下一步的草稿';await b.run('send()');assert.equal(b.calls.length,0);assert.equal(b.get('chat-input').value,'这是下一步的草稿');
+  assert.match(b.get('action-notice').textContent,/草稿/);
+  b.run(`receiveEvent('question',{eventId:1,type:'native_request',promptId:'p1',kind:'clarify',text:'问题'})`);
+  b.respond(()=>{throw new Error('连接中断');});await b.run('send()');assert.equal(b.get('chat-input').value,'这是下一步的草稿');assert.equal(b.get('send-btn').disabled,false);
+  b.run(`receiveEvent('question',{eventId:2,type:'native_settled',promptId:'p1'});receiveEvent('question',{eventId:3,type:'native_request',promptId:'permit',kind:'approval',text:'权限',choices:['once','deny']})`);
+  const count=b.calls.filter(c=>c.options.method==='POST').length;await b.run('send()');assert.equal(b.calls.filter(c=>c.options.method==='POST').length,count);assert.match(b.get('action-notice').textContent,/权限/);
+});
+
 test('刷新恢复历史和活动工作，续读事件并对轮询补帧去重', async()=>{
   const b=browser();
   b.respond(url=>url==='/api/conversation'?{legacy:[{role:'user',content:'旧问题'}],jobs:[{id:'a',message:'当前目标',status:'running',events:[{eventId:1,type:'reply',text:'已收到'}]}]}:[]);
@@ -78,7 +135,7 @@ test('继续任务必须先预览并确认原契约，经验只读且外部文�
 });
 
 test('设置保留未填写密钥，只有明确点击测试才调用付费接口',async()=>{
-  const b=browser();
+  const b=browser(); b.run('recovering=false');
   b.respond(url=>url==='/api/settings'?{baseUrl:'https://example.com/v1',model:'demo',hasApiKey:true}:{connection:{status:'untested'},actualCall:{status:'untested'}});
   await b.run('openSettings()');
   assert.equal(b.get('settings-key').value,''); assert.equal(b.calls.some(c=>c.url==='/api/health/check'),false);
@@ -86,4 +143,69 @@ test('设置保留未填写密钥，只有明确点击测试才调用付费接�
   const patch=b.calls.find(c=>c.options.method==='PATCH');
   assert.equal(JSON.parse(patch.options.body).model,'next'); assert.equal(Object.hasOwn(JSON.parse(patch.options.body),'apiKey'),false);
   await b.run('checkHealth()'); assert.equal(b.calls.filter(c=>c.url==='/api/health/check' && c.options.method==='POST').length,1);
+});
+
+test('设置展示积分优先接力策略并允许停用',async()=>{
+  const b=browser();
+  const routing={
+    config:{enabled:true,maxHopsPerRole:1,minimumCredits:0,minimumCashBalance:0,allowUnverifiedIdentity:false},
+    fundingOrder:['credits','subscription','free','cash_balance','metered','unknown'],
+    roleOrder:{main:[],execute:[],verify:[],reflect:[]},
+  };
+  b.respond((url,options)=>{
+    if(url==='/api/routing')return options.method==='PATCH'?{...routing,config:{...routing.config,...JSON.parse(options.body)}}:routing;
+    if(url==='/api/model-inventory')return {
+      gatewayReachable:true,
+      warnings:[],
+      candidates:[{
+        candidateId:'writer-b',adapterId:'magpie',providerId:'writer-provider',
+        modelId:'auto/writer-b',health:'ready',funding:'credits',remaining:null,unit:'credits',
+        roleCapabilities:['main','reflect'],identityVerified:true,
+      }],
+    };
+    if(url==='/api/settings')return {baseUrl:'https://example.com/v1',model:'demo',hasApiKey:true};
+    return {connection:{status:'untested'},actualCall:{status:'untested'}};
+  });
+  await b.run('openSettings()');
+  assert.equal(b.get('relay-enabled').checked,true);
+  assert.match(b.get('relay-inventory').innerHTML,/积分优先/);
+  assert.match(b.get('relay-inventory').innerHTML,/auto\/writer-b/);
+  assert.match(b.get('relay-inventory').innerHTML,/现金余额/);
+  assert.match(b.get('relay-inventory').innerHTML,/身份已验证/);
+  assert.match(b.get('relay-inventory').innerHTML,/余额未知/);
+  b.get('relay-enabled').checked=false;
+  await b.run('toggleAgentRelay()');
+  const patch=b.calls.find(c=>c.url==='/api/routing'&&c.options.method==='PATCH');
+  assert.deepEqual(JSON.parse(patch.options.body),{enabled:false});
+  assert.equal(b.get('relay-enabled').checked,false);
+  assert.match(b.get('relay-status').textContent,/已停用/);
+});
+
+test('运行详情按顺序渲染执行接力链并区分额度与身份',async()=>{
+  const b=browser(); b.run("recovering=false;currentId='run-relay'");
+  b.respond(url=>url==='/api/run/run-relay'?{
+    meta:{runId:'run-relay',goal:'完成接力工作',adapter:'writer-a',startedAt:'2026-11-10T01:00:00.000Z',finishedAt:'2026-11-10T01:02:00.000Z',status:'succeeded'},
+    tasks:[{
+      id:'t1-relay1',title:'执行任务（接力）',status:'ok',adapterId:'writer-b',relayOf:'t1',
+      relayRole:'execute',originalAdapterId:'writer-a',summary:'已完成',
+      allowedPaths:['out.txt'],acceptance:['结果可验收'],changedFiles:['out.txt'],
+      verify:{verdict:'pass',reason:'验收通过'},
+    }],
+    routing:{
+      initial:{config:{enabled:true,fundingOrder:['credits','cash_balance']}},
+      relays:[{
+        sequence:1,role:'execute',decision:'selected',reason:'account_balance_exhausted',
+        fromAdapterId:'writer-a',toAdapterId:'writer-b',fromFunding:'cash_balance',
+        toFunding:'credits',status:'completed',
+        excluded:[{candidateId:'writer-c',reason:'余额未知且身份未验证'}],
+      }],
+    },
+  }:{});
+  await b.run('loadDetail("run-relay")');
+  const html=b.get('detail').innerHTML;
+  assert.match(html,/积分优先/);
+  assert.match(html,/writer-a/);
+  assert.match(html,/writer-b/);
+  assert.match(html,/现金余额 → 积分/);
+  assert.match(html,/余额未知且身份未验证/);
 });

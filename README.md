@@ -1,11 +1,15 @@
 # AGIS —— Agent Guild Intelligence System
 
-文件上传：输入框支持选择、拖放与粘贴图片，单文件20MB、每任务最多8个附件。见 [上传说明](docs/uploads.md)。Windows 原生 WebView2 客户端的构建、启动和验收见 [桌面说明](docs/desktop.md)。
+当前整合版提供“项目与目标”页面：注册本机 Git 项目，生成阶段计划，核对范围、预算和验收后明确批准并启动。默认最多两个项目、两个 Agent 外层调用并发；同项目写入串行，交付后可预览并明确采用成果。原聊天与任务入口保留。阶段余额接力只使用目标选定的执行器及冻结规则，详见 [Agent 接力](docs/model-relay.md)。
+
+文件上传：输入框支持选择、拖放与粘贴图片，单文件20MB、每任务最多8个附件。见 [上传说明](docs/uploads.md)。Windows 原生 WebView2 客户端的构建、启动和验收见 [桌面说明](docs/desktop.md)。余额不足时的主机受控模型接力、候选判断和审计边界见 [Agent 接力](docs/model-relay.md)。
 
 
 当前网页已接入 Hermes 主 Agent：负责对话、规划和基于验收的经验复盘，AGIS 保留执行与独立验收。Windows 双击 `launch-desktop.cmd` 进入原生客户端，或运行 `node agis.mjs web --no-open` 只启动网页服务。详见 [日常工作台：启动与零成本演示](docs/daily-workspace.md) 和 [Hermes 主控说明](docs/hermes-main-agent.md)。下文保留基础管线与命令行用法。
 
 首次配置参考 `.env.example`，将需要的配置填入 `.env.local`，保留已有凭证。Windows 入口检查 Node ≥ 20 与 Hermes 路径，隐藏启动后台服务并打开窗口。端口已占用时，必须 GET `/api/identity` 确认 `app=agis` 才复用，否则明确失败；旧版本无身份接口也不会复用。换端口可运行 `.\launch-agis.ps1 -Port 5181`。
+
+模型接力只处理明确分类为余额或额度耗尽的失败。主机按冻结的“积分 → 订阅 → 免费 → 现金余额 → 按量 → 未知”顺序选择候选，每个角色最多接力一次。认证、网络、超时和验收异常不会触发接力。`node agis.mjs doctor` 和网页设置只读取库存；实际模型调用必须由用户明确触发，且本仓库的自动化测试不代表真实付费调用已经通过。
 
 > 一个主 agent 接需求、拆活、派出去、验收、汇总的最小实现。
 > 零运行时依赖，只用 Node 自带模块（Node ≥ 20，ESM）。
@@ -54,6 +58,7 @@ AGIS/
 - **`agis.mjs`** —— 唯一的命令行入口。解析参数后走主流程：规划 → 执行 → 验收 → 落盘 + 汇总。支持的命令：
   - `help` 打印用法；
   - `demo` 跑一遍零成本演示（mock 执行器）；
+  - `doctor` 只读检查本机执行器、路由配置和 Magpie 库存；
   - `run "<目标>"` 跑真实编排；
   - `plan "<目标>"` 只拆任务不执行；
   - `runs` 列出历史运行。

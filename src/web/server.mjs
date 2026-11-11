@@ -8,14 +8,23 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { PAGE } from "./ui.mjs";
 import { createChat, mainAgentInfo } from "./chat.mjs";
+import { respondNative } from '../native-hermes.mjs';
+import {workspaceState,selectWorkspace,pickWorkspace} from '../chat-workspace.mjs';
+import {nativePolicySnapshot} from '../policy.mjs';
 import { healthCheck } from "../adapters/registry.mjs";
 import { createJobs } from '../jobs.mjs';
 import { prepareRetry } from '../main-agent.mjs';
-import { getSettings, saveSettings, testConnection, modelHealth } from '../settings.mjs';
-import { listArtifacts,readArtifact } from '../artifacts.mjs';
+import { getSettings, saveSettings, selectModelProfile, testConnection, modelHealth } from '../settings.mjs';
+import { listArtifacts,readArtifact,describeArtifactAvailability } from '../artifacts.mjs';
 import {saveUpload,listUploads,readUpload} from '../uploads.mjs';
 import { runtimeCompatibility } from '../runtime-compat.mjs';
 import { buildHermesInvocation } from '../adapters/hermes.mjs';
+import {createDiscovery} from '../discovery.mjs';
+import {createProjectManager} from '../projects.mjs';
+import {withAgentBudget} from '../agent-budget.mjs';
+import {handleProjectsApi} from './projects-api.mjs';
+import { FUNDING_ORDER, RELAY_ROLES, loadRoutingConfig, saveRoutingConfig } from '../model-routing.mjs';
+import { collectModelInventory } from '../model-inventory.mjs';
 
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -28,23 +37,47 @@ const MIME = {
 };
 
 export function startServer({ port = 5180, host = "127.0.0.1", cwd = process.cwd(), createAgent = createChat,
+  workspacePicker=pickWorkspace,
+  projectOptions = {},
   createJobManager = createJobs,
+  collectInventory = collectModelInventory,
   policySnapshot = async () => (await import('../policy.mjs')).policySnapshot(),
   listLearningVersions = async dir => (await import('../learning.mjs')).listLearningVersions(dir),
   restoreLearningVersion = async (...args) => (await import('../learning.mjs')).restoreLearningVersion(...args),
 } = {}) {
   let jobs;
+  let discovery;
+  let projects,projectsError;
   let restoring = false;
-  const submit = input => { if (restoring) throw new Error('经验版本正在恢复，请稍后提交新工作'); return jobs.submit(input); };
+  const nativeHermes=createAgent===createChat && mainAgentInfo().id==='hermes';
+  const submit = input => { if(projectsError)throw new Error('项目管理状态无法核验，已暂停写任务，请先修复项目管理记录');if (restoring) throw new Error('经验版本正在恢复，请稍后提交新工作'); if(projects?.projectBusy('default'))throw new Error('当前项目的长期目标正在执行，请等待或暂停目标');const job=jobs.submit(input);projects?.notifyIdle();return job; };
   const chat = {accept:(message,options={})=>submit({message,requestId:options.requestId||crypto.randomUUID(),attachments:options.attachments||[]}),handle: async (message,emit,options={}) => {const job=options.job||chat.accept(message,options);let after=0;while(true){for(const event of jobs.events(job.id,after)){emit(event);after=event.eventId;}if(job.finishedAt)break;await new Promise(r=>setTimeout(r,100));}}};
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://${req.headers.host}`);
     try {
       const json=(code,data)=>send(res,code,JSON.stringify(data),MIME['.json']);
+      if(await handleProjectsApi({req,url,json,readBody,manager:projects,error:projectsError}))return;
+      if(url.pathname==='/api/discovery'||url.pathname.startsWith('/api/discovery/')) {
+        try {
+          if(url.pathname==='/api/discovery'){if(req.method!=='GET')return json(405,{error:'仅支持 GET'});return json(200,discovery.view());}
+          if(url.pathname==='/api/discovery/scan'){if(req.method!=='POST')return json(405,{error:'仅支持 POST'});return json(200,discovery.scan());}
+          if(url.pathname==='/api/discovery/config') {
+            if(req.method!=='PATCH')return json(405,{error:'仅支持 PATCH'});
+            let body;try{body=JSON.parse(await readBody(req));}catch{return json(400,{error:'请求必须为 JSON 对象'});}
+            return json(200,discovery.configure(body));
+          }
+          const route=url.pathname.match(/^\/api\/discovery\/([a-f0-9]{64})\/(preview|submit|dismiss)$/);
+          if(!route)return json(404,{error:'巡检接口不存在'});
+          if(route[2]==='preview'){if(req.method!=='GET')return json(405,{error:'仅支持 GET'});return json(200,discovery.preview(route[1]));}
+          if(req.method!=='POST')return json(405,{error:'仅支持 POST'});
+          let body;try{body=JSON.parse(await readBody(req));}catch{return json(400,{error:'请求必须为 JSON 对象'});}
+          return json(route[2]==='submit'?202:200,route[2]==='submit'?discovery.submit(route[1],body?.reviewToken):discovery.dismiss(route[1],body?.revision));
+        }catch(e){return json(e.statusCode||409,{error:e.message || '巡检操作未完成'});}
+      }
       if(url.pathname==='/api/policy') {
         if(req.method!=='GET')return json(405,{error:'仅支持 GET'});
-        return json(200,await policySnapshot());
+        return json(200,nativeHermes?nativePolicySnapshot():await policySnapshot());
       }
       if(url.pathname==='/api/control') {
         if(req.method==='GET')return json(200,jobs.control());
@@ -64,20 +97,80 @@ export function startServer({ port = 5180, host = "127.0.0.1", cwd = process.cwd
         let id;try{id=decodeURIComponent(restoreRoute[1]);}catch{return json(400,{error:'经验版本标识无效'});}
         if(!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id))return json(400,{error:'经验版本标识无效'});
         restoring=true;
-        try{return json(200,await restoreLearningVersion(cwd,id,{home:buildHermesInvocation({cwd}).home}));}
+        try{
+          const restore=()=>restoreLearningVersion(cwd,id,{home:buildHermesInvocation({cwd}).home});
+          if(jobs.withMaintenance)return json(200,await jobs.withMaintenance(restore));
+          await jobs.cancelBackground?.('experience_restore');return json(200,await restore());
+        }
         catch(error){return json(error.statusCode || error.status || (error.code==='ENOENT'?404:409),{error:error.message || '经验恢复失败'});}
         finally{restoring=false;}
       }
       if(url.pathname==='/api/uploads'){if(req.method==='GET')return json(200,listUploads(cwd));if(req.method!=='POST')return json(405,{error:'仅支持GET或POST'});try{return json(201,await saveUpload(cwd,url.searchParams.get('name'),req));}catch(error){return json(400,{error:error.message});}}
       const uploadRoute=url.pathname.match(/^\/api\/uploads\/([a-f0-9-]+)$/);if(uploadRoute&&req.method==='GET'){try{return json(200,readUpload(cwd,uploadRoute[1]));}catch(error){return json(404,{error:error.message});}}
       if(url.pathname==='/api/runtime-compat')return json(200,runtimeCompatibility(cwd));
+      if(url.pathname==='/api/routing') {
+        if(req.method==='GET') {
+          const config=loadRoutingConfig(cwd);
+          return json(200,{config,fundingOrder:[...FUNDING_ORDER],roleOrder:config.roleOrder});
+        }
+        if(req.method!=='PATCH')return json(405,{error:'仅支持 GET 或 PATCH'});
+        let body;
+        try {
+          body=JSON.parse(await readBody(req));
+          return json(200,saveRoutingConfig(cwd,body));
+        } catch(error) {
+          return json(400,{error:error.message || '路由配置无效'});
+        }
+      }
+      if(url.pathname==='/api/model-inventory') {
+        if(req.method!=='GET')return json(405,{error:'仅支持 GET'});
+        const inventory=await collectInventory({cwd});
+        return json(200,publicInventory(inventory));
+      }
       const amendRoute=url.pathname.match(/^\/api\/jobs\/([a-z0-9-]+)\/amend$/);
       if(amendRoute&&req.method==='POST'){if(restoring)return json(409,{error:'经验正在恢复'});let body;try{body=JSON.parse(await readBody(req));}catch{return json(400,{error:'请求必须为JSON'});}try{return json(202,await jobs.amend(amendRoute[1],body));}catch(error){return json(409,{error:error.message});}}
+      const artifactStatusRoute=url.pathname.match(/^\/api\/run\/([A-Za-z0-9._-]+)\/artifact-status$/);
+      if(artifactStatusRoute){if(req.method!=='GET')return json(405,{error:'仅支持 GET'});return json(200,describeArtifactAvailability(cwd,artifactStatusRoute[1]));}
       const artifactRoute=url.pathname.match(/^\/api\/run\/([A-Za-z0-9._-]+)\/(artifacts|artifact)$/);
       if(artifactRoute){if(req.method!=='GET')return json(405,{error:'仅支持GET'});try{if(artifactRoute[2]==='artifacts')return json(200,listArtifacts(cwd,artifactRoute[1]));const file=readArtifact(cwd,artifactRoute[1],url.searchParams.get('path'));if(file.kind==='image'){res.writeHead(200,{'Content-Type':file.mime,'X-Content-Type-Options':'nosniff','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'"});return res.end(file.content);}return json(200,file);}catch(error){return json(error.statusCode||404,{error:error.message});}}
       if(url.pathname==='/api/identity')return json(200,{app:'agis',version:1,workspace:path.resolve(cwd)});
-      if(url.pathname==='/api/settings'){if(req.method==='PATCH')return json(200,saveSettings(cwd,JSON.parse(await readBody(req))));return json(200,getSettings(cwd));}
-      if(url.pathname==='/api/health/check'&&req.method==='POST')return json(200,await testConnection(cwd));
+      if(url.pathname==='/api/chat-workspace'||url.pathname==='/api/chat-workspace/pick'){
+        if(req.method==='GET'&&url.pathname==='/api/chat-workspace')return json(200,workspaceState(cwd));
+        if(req.method!=='POST')return json(405,{error:'仅支持 GET 或 POST'});
+        const busy=()=>jobs.active()||jobs.backgroundBusy?.()||projects?.projectBusy('default');
+        if(busy())return json(409,{error:'请先等待当前任务结束或停止后，再切换工作区'});
+        try{
+          let selected;
+          if(url.pathname.endsWith('/pick')){
+            selected=await workspacePicker(workspaceState(cwd).selectedPath);
+            if(selected===null)return json(200,{...workspaceState(cwd),cancelled:true});
+          }else{const body=JSON.parse(await readBody(req));if(!Object.hasOwn(body,'path'))throw new Error('缺少工作区路径');selected=body.path;}
+          if(busy())return json(409,{error:'已有新任务开始，未切换工作区'});
+          return json(200,selectWorkspace(cwd,selected));
+        }catch(error){return json(400,{error:error.message});}
+      }
+      const nativeResponse=url.pathname.match(/^\/api\/jobs\/([a-z0-9-]+)\/respond$/);
+      if(nativeResponse){
+        if(req.method!=='POST')return json(405,{error:'仅支持 POST'});
+        const job=jobs.get(nativeResponse[1]);if(!job||job.finishedAt)return json(409,{error:'该工作已结束'});
+        try{const body=JSON.parse(await readBody(req));return json(200,await respondNative(job.id,body.promptId,body.answer));}
+        catch(error){return json(409,{error:error.message});}
+      }
+      if(url.pathname==='/api/settings' || url.pathname==='/api/settings/select') {
+        const selecting=url.pathname.endsWith('/select');
+        if(nativeHermes){
+          if(req.method!=='GET'||selecting)return json(409,{error:'当前沿用原生 Hermes 配置，请在 Hermes 中调整模型与权限'});
+          let binding={};try{binding=JSON.parse(fs.readFileSync(path.join(cwd,'.agis','native-hermes','conversation.json'),'utf8'));}catch{}
+          return json(200,{nativeHermes:true,model:binding.model || '沿用 Hermes',profiles:[],hasApiKey:false});
+        }
+        if(!selecting && req.method==='GET')return json(200,getSettings(cwd));
+        if(req.method!==(selecting?'POST':'PATCH'))return json(405,{error:selecting?'仅支持 POST':'仅支持 GET 或 PATCH'});
+        let body;try{body=JSON.parse(await readBody(req));}catch{return json(400,{error:'请求必须为 JSON 对象'});}
+        if(jobs.active() || restoring)return json(409,{error:'请等待当前工作结束或停止后再切换模型配置'});
+        try{return json(200,selecting?selectModelProfile(cwd,body?.id):saveSettings(cwd,body));}
+        catch(error){return json(400,{error:error.message});}
+      }
+      if(url.pathname==='/api/health/check'&&req.method==='POST'){if(nativeHermes)return json(409,{error:'原生 Hermes 使用其现有配置，此处不调用另一套 API 测试'});return json(200,await testConnection(cwd));}
       if(url.pathname==='/api/health')return json(200,modelHealth(cwd));
       if(url.pathname==='/api/conversation') {let legacy=[];try{legacy=JSON.parse(fs.readFileSync(path.join(cwd,'.agis/conversation-legacy.json'),'utf8'));}catch{}return json(200,{legacy,jobs:jobs.list()});}
       if(url.pathname==='/api/jobs') {if(req.method==='POST'){let body;try{body=JSON.parse(await readBody(req));}catch{return json(400,{error:'请求必须为 JSON 对象'});}try{return json(202,submit(body));}catch(e){return json(409,{error:e.message});}}return json(200,jobs.list());}
@@ -89,6 +182,8 @@ export function startServer({ port = 5180, host = "127.0.0.1", cwd = process.cwd
         return send(res, 200, PAGE, MIME[".html"]);
       }
       if(url.pathname==="/layout.js")return send(res,200,fs.readFileSync(path.join(HERE,"layout.js"),"utf8"),MIME[".js"]);
+      if(url.pathname==='/discovery.js')return send(res,200,fs.readFileSync(path.join(HERE,'discovery.js'),'utf8'),MIME['.js']);
+      if(url.pathname==='/projects.js')return send(res,200,fs.readFileSync(path.join(HERE,'projects.js'),'utf8'),MIME['.js']);
       if (url.pathname === "/app.js") {
         return send(res, 200, fs.readFileSync(APP_JS, "utf8"), MIME[".js"]);
       }
@@ -99,6 +194,7 @@ export function startServer({ port = 5180, host = "127.0.0.1", cwd = process.cwd
         return await handleChat(req, res, chat);
       }
       if (url.pathname.startsWith("/api/run/")) {
+        if(req.method!=="GET")return json(405,{error:'仅支持 GET'});
         const id = decodeURIComponent(url.pathname.slice("/api/run/".length));
         const data = runDetail(id,cwd);
         if (!data) return send(res, 404, JSON.stringify({ error: "not found" }), MIME[".json"]);
@@ -112,8 +208,14 @@ export function startServer({ port = 5180, host = "127.0.0.1", cwd = process.cwd
 
   return new Promise((resolve, reject) => {
     server.on("error", reject);
-    server.on("close",()=>{try{jobs?.close();}catch{}});
-    server.listen(port, host, () => {try{jobs=createJobManager({cwd,createAgent});resolve({server,port:server.address().port,host,chat});}catch(error){server.close();reject(error);}});
+    server.on("close",()=>{try{discovery?.close();jobs?.close();projects?.close().catch(()=>{});}catch{}});
+    server.listen(port, host, () => {try{
+      const budgetedAgent=options=>{const agent=createAgent(options);return {...agent,handle:(...args)=>{if(projectsError)throw new Error('项目状态无法核验，写任务已暂停');return projects?withAgentBudget({invoke:projects.invokeLegacy},()=>agent.handle(...args)):agent.handle(...args);}};};
+      jobs=createJobManager({cwd,createAgent:budgetedAgent,...(nativeHermes?{budgetMs:null}:{})});
+      try{projects=createProjectManager({cwd,legacyBusy:()=>Boolean(jobs.isBusy?.()||jobs.active?.()||restoring),...projectOptions});}catch(error){projectsError=error;}
+      discovery=createDiscovery({cwd,listJobs:()=>jobs.list(),getJob:id=>jobs.get(id),submitJob:submit,isBusy:()=>restoring||(jobs.isBusy?jobs.isBusy():Boolean(jobs.active()||jobs.backgroundBusy?.()))});
+      discovery.start();resolve({server,port:server.address().port,host,chat,projects});
+    }catch(error){server.close();reject(error);}});
   });
 }
 
@@ -256,7 +358,7 @@ function runSummary(id,cwd=process.cwd()) {
 function groupByBase(tasks) {
   const groups = new Map();
   for (const t of tasks) {
-    const base = String(t.id || "").replace(/-r\d+$/, "");
+    const base = baseTaskId(t.id);
     if (!groups.has(base)) groups.set(base, []);
     groups.get(base).push(t);
   }
@@ -288,6 +390,10 @@ function loadTasks(dir) {
       failure: result?.failure,
       durationMs: result?.durationMs,
       verify,
+      relayOf: task.relayOf,
+      relayRole: task.relayRole,
+      originalAdapterId: task.originalAdapterId,
+      executionSource: publicExecutionSources(task.executionSource),
     });
   }
   out.sort((a, b) => String(a.id).localeCompare(String(b.id)));
@@ -301,5 +407,172 @@ function runDetail(id,cwd=process.cwd()) {
   if (!fs.existsSync(dir)) return null;
   const meta = readJsonSafe(path.join(dir, "meta.json"));
   if (!meta) return null;
-  return { meta, tasks: loadTasks(dir), learning: readJsonSafe(path.join(dir, 'learning.json')), mainAgent: readJsonSafe(path.join(dir, 'main-agent.json')) };
+  return {
+    meta,
+    tasks: loadTasks(dir),
+    learning: readJsonSafe(path.join(dir, 'learning.json')),
+    mainAgent: readJsonSafe(path.join(dir, 'main-agent.json')),
+    routing: {
+      initial: publicRoutingInitial(readJsonSafe(path.join(dir, 'routing', 'initial.json'))),
+      relays: publicRelays(readJsonSafe(path.join(dir, 'routing', 'relays.json'))),
+    },
+  };
+}
+
+function baseTaskId(value) {
+  return String(value || '').replace(/-relay\d+(?:-r\d+)?$/, '').replace(/-r\d+$/, '');
+}
+
+const ROUTING_CONFIG_FIELDS = [
+  'version',
+  'enabled',
+  'maxHopsPerRole',
+  'fundingOrder',
+  'minimumCredits',
+  'minimumCashBalance',
+  'allowUnverifiedIdentity',
+  'roleOrder',
+];
+
+function publicText(value, maxLength = 500) {
+  if (typeof value !== 'string') return null;
+  return value
+    .replace(/Bearer\s+\S+/gi, 'Bearer [已隐藏]')
+    .replace(/sk-[\w-]+/g, '[已隐藏]')
+    .replace(/(?:authorization|api[_-]?key|cookie|private[_-]?key)\s*[:=]\s*\S+/gi, '$1: [已隐藏]')
+    .slice(0, maxLength);
+}
+
+function publicNumber(value) {
+  if (value == null || value === '') return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+
+function publicPublicRoutingConfig(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const config = {};
+  for (const key of ROUTING_CONFIG_FIELDS) {
+    if (!Object.hasOwn(value, key)) continue;
+    if (key === 'fundingOrder') {
+      config[key] = (Array.isArray(value[key]) ? value[key] : [])
+        .filter(item => FUNDING_ORDER.includes(item));
+    } else if (key === 'roleOrder') {
+      config[key] = Object.fromEntries(RELAY_ROLES.map(role => [
+        role,
+        (Array.isArray(value.roleOrder?.[role]) ? value.roleOrder[role] : [])
+          .map(item => publicText(item, 200))
+          .filter(Boolean),
+      ]));
+    } else if (['enabled', 'allowUnverifiedIdentity'].includes(key)) {
+      config[key] = value[key] === true;
+    } else if (key === 'version' || key === 'maxHopsPerRole') {
+      if (Number.isInteger(value[key])) config[key] = value[key];
+    } else {
+      const number = publicNumber(value[key]);
+      if (number != null) config[key] = number;
+    }
+  }
+  return config;
+}
+
+function publicRoutingInitial(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  return {
+    version: Number.isInteger(value.version) ? value.version : 1,
+    config: publicPublicRoutingConfig(value.config),
+    sourceRunId: publicText(value.sourceRunId, 200),
+    startedAt: publicText(value.startedAt, 80),
+    sources: publicExecutionSources(value.sources),
+  };
+}
+
+function publicIdentity(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  return {
+    candidateId: publicText(value.candidateId, 200),
+    adapterId: publicText(value.adapterId, 200),
+    providerId: publicText(value.providerId, 200),
+    modelId: publicText(value.modelId, 256),
+    identityVerified: value.identityVerified === true,
+    funding: publicText(value.funding, 40),
+    remaining: publicNumber(value.remaining),
+    unit: publicText(value.unit, 40),
+  };
+}
+
+function publicExecutionSources(value) {
+  return (Array.isArray(value) ? value : [])
+    .map(publicIdentity)
+    .filter(Boolean);
+}
+
+function publicRelay(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  return {
+    sequence: Number.isInteger(value.sequence) ? value.sequence : null,
+    role: RELAY_ROLES.includes(value.role) ? value.role : publicText(value.role, 40),
+    decision: publicText(value.decision, 40),
+    reason: publicText(value.reason, 600),
+    selectionReason: publicText(value.selectionReason, 600),
+    failureCategory: publicText(value.failureCategory, 40),
+    fromAdapterId: publicText(value.fromAdapterId, 200),
+    toAdapterId: publicText(value.toAdapterId, 200),
+    fromFunding: publicText(value.fromFunding || value.from?.funding, 40),
+    toFunding: publicText(value.toFunding || value.to?.funding, 40),
+    status: publicText(value.status, 40),
+    time: publicText(value.time || value.at || value.createdAt, 80),
+    startedAt: publicText(value.startedAt, 80),
+    finishedAt: publicText(value.finishedAt, 80),
+    outcome: publicText(value.outcome?.reason, 600),
+    taskId: publicText(value.taskId, 200),
+    targetTaskId: publicText(value.targetTaskId, 200),
+    from: publicIdentity(value.from),
+    to: publicIdentity(value.to),
+    observedChanges: (Array.isArray(value.observedChanges) ? value.observedChanges : [])
+      .map(item => publicText(item, 500))
+      .filter(Boolean),
+    excluded: (Array.isArray(value.excluded) ? value.excluded : [])
+      .map(item => ({
+        candidateId: publicText(item?.candidateId, 200),
+        reason: publicText(item?.reason, 400),
+      }))
+      .filter(item => item.candidateId || item.reason),
+  };
+}
+
+function publicRelays(value) {
+  return (Array.isArray(value) ? value : [])
+    .map(publicRelay)
+    .filter(Boolean)
+    .sort((left, right) => (left.sequence || 0) - (right.sequence || 0));
+}
+
+function publicInventory(value) {
+  const candidates = (Array.isArray(value?.candidates) ? value.candidates : []).map(candidate => ({
+    candidateId: publicText(candidate?.candidateId, 200),
+    adapterId: publicText(candidate?.adapterId, 200),
+    providerId: publicText(candidate?.providerId, 200),
+    modelId: publicText(candidate?.modelId || candidate?.id, 256),
+    health: publicText(candidate?.health, 80),
+    funding: publicText(candidate?.funding, 40),
+    remaining: publicNumber(candidate?.remaining),
+    unit: publicText(candidate?.unit, 40),
+    usedPercent: publicNumber(candidate?.usedPercent),
+    runsOutAt: publicText(candidate?.runsOutAt, 80),
+    cooldownUntil: publicText(candidate?.cooldownUntil, 80),
+    contextLength: publicNumber(candidate?.contextLength),
+    roleCapabilities: (Array.isArray(candidate?.roleCapabilities) ? candidate.roleCapabilities : [])
+      .filter(role => RELAY_ROLES.includes(role)),
+    identityVerified: candidate?.identityVerified === true,
+  })).filter(candidate => candidate.candidateId);
+  return {
+    source: publicText(value?.source, 100) || 'unknown',
+    gatewayReachable: value?.gatewayReachable === true,
+    candidates,
+    warnings: (Array.isArray(value?.warnings) ? value.warnings : [])
+      .map(item => publicText(item, 500))
+      .filter(Boolean),
+    collectedAt: publicText(value?.collectedAt, 80),
+  };
 }

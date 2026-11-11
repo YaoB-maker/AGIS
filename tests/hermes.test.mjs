@@ -28,6 +28,15 @@ test('主控凭证通过环境传入，不进入参数，个人 home 不被复�
   assert.match(invocation.env.HERMES_HOME,/[\\/]profiles[\\/]agis-[a-f0-9]{12}$/);
   assert.equal(invocation.env.HERMES_DISABLE_LAZY_INSTALLS,'1');
   assert.equal(invocation.transport,'runtime');
-  assert.match(invocation.args[1],/hermes-main\.py$/);
+  assert.deepEqual(invocation.args.slice(0,3),['-I','-X','utf8']);
+  assert.match(invocation.args.at(-1),/hermes-main\.py$/);
   assert.ok(!invocation.args.includes('--yolo'));
+});
+
+test('接力模型覆盖只写入本次 Hermes 调用环境', async () => {
+  const { buildHermesInvocation } = await import('../src/adapters/hermes.mjs');
+  const env = { AGIS_HERMES_MODEL: 'original-model', MAGPIE_KEY: 'private-test-key' };
+  const invocation = buildHermesInvocation({ cwd: process.cwd(), env, model: 'relay-model' });
+  assert.equal(invocation.env.AGIS_HERMES_INFERENCE_MODEL, 'relay-model');
+  assert.equal(env.AGIS_HERMES_MODEL, 'original-model');
 });

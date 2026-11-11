@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnManaged } from '../process.mjs';
+import { invokeAgent } from '../agent-budget.mjs';
 import { settingsEnv, recordModelResult, resolveHermesRuntime } from '../settings.mjs';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
@@ -13,24 +14,28 @@ export function resolveHermesBin(env = process.env) {
   return resolveHermesRuntime(env).bin;
 }
 
-export function buildHermesInvocation({cwd = process.cwd(),env,purpose = 'decide',snapshotEnv = env !== undefined} = {}) {
+export function buildHermesInvocation({cwd = process.cwd(),env,purpose = 'decide',snapshotEnv = env !== undefined,projectIdentity,model:modelOverride} = {}) {
   env = snapshotEnv ? {...(env || process.env)} : {...(env || process.env), ...settingsEnv(cwd, env || process.env)};
+  projectIdentity ??= env.AGIS_PROJECT_IDENTITY;
   const { root, python } = resolveHermesRuntime(env);
-  const identity = crypto.createHash('sha256').update(path.resolve(cwd).toLowerCase()).digest('hex').slice(0,12);
+  const identity = crypto.createHash('sha256').update(projectIdentity === undefined ? path.resolve(cwd).toLowerCase() : 'project:' + String(projectIdentity)).digest('hex').slice(0,12);
   // 官方 profile 布局隔离记忆，同时复用已安装的依赖，避免每个项目重装整个运行环境。
   const home = path.join(root,'profiles','agis-'+identity);
   const baseUrl = env.AGIS_HERMES_BASE_URL || `${(env.MAGPIE_URL || 'http://127.0.0.1:3425').replace(/\/$/,'')}/v1`;
-  const model = env.AGIS_HERMES_MODEL || 'deepseek/deepseek-flash';
+  const requestedModel = typeof modelOverride === 'string' && modelOverride.trim() && modelOverride.length <= 256 && !/[\r\n\0]/.test(modelOverride)
+    ? modelOverride.trim()
+    : null;
+  const model = requestedModel || env.AGIS_HERMES_MODEL || 'deepseek/deepseek-flash';
   const invocation = {
     bin:resolveHermesBin(env),
     args:[],
-    env:{...env,HERMES_HOME:home,HERMES_DISABLE_LAZY_INSTALLS:'1',OPENAI_BASE_URL:baseUrl,OPENAI_API_KEY:env.AGIS_HERMES_API_KEY ?? env.MAGPIE_KEY ?? 'magpie',PYTHONUTF8:'1',PYTHONIOENCODING:'utf-8',NO_COLOR:'1',AGIS_HERMES_SOURCE:path.join(root,'hermes-agent'),AGIS_HERMES_INFERENCE_MODEL:model,AGIS_HERMES_MAX_TURNS:purpose==='reflect'?'8':'12',AGIS_HERMES_RUN_BUDGET:purpose==='reflect'?'90':'120'},
+    env:{...env,HERMES_HOME:home,HERMES_DISABLE_LAZY_INSTALLS:'1',OPENAI_BASE_URL:baseUrl,OPENAI_API_KEY:env.AGIS_HERMES_API_KEY ?? env.MAGPIE_KEY ?? 'magpie',PYTHONUTF8:'1',PYTHONIOENCODING:'utf-8',NO_COLOR:'1',AGIS_HERMES_SOURCE:path.join(root,'hermes-agent'),AGIS_HERMES_INFERENCE_MODEL:model,AGIS_HERMES_MAX_TURNS:purpose==='reflect'?'4':'6',AGIS_HERMES_RUN_BUDGET:purpose==='reflect'?'40':'120'},
     home,
   };
   invocation.bin=python;
   const bridge=fileURLToPath(new URL('../../tools/hermes-main.py',import.meta.url));
   const unpacked=bridge.replace(/\.asar([\\/])/,'\.asar.unpacked$1');
-  invocation.args=['-I',fs.existsSync(unpacked)?unpacked:bridge];
+  invocation.args=['-I','-X','utf8',fs.existsSync(unpacked)?unpacked:bridge];
   invocation.transport='runtime';
   return invocation;
 }
@@ -49,10 +54,14 @@ export function parseHermesOutput(stdout, exitCode) {
 export async function runHermesMain(options) {
   const invocation = buildHermesInvocation(options);
   if (options.signal?.aborted) return {ok:false,text:'',cancelled:true,error:'Hermes 回合已取消（未启动）',durationMs:0,learningChanges:[]};
-  const previous = queues.get(invocation.home) || Promise.resolve();
-  const current = previous.catch(()=>{}).then(()=>runOne(options,invocation));
-  queues.set(invocation.home,current);
-  try { return await current; } finally { if (queues.get(invocation.home) === current) queues.delete(invocation.home); }
+  const timeoutMs = Math.min(Math.max(options.timeoutMs ?? 180000,1000),300000);
+  return invokeAgent({adapterId:'hermes',purpose:options.purpose ?? 'decide',timeoutMs,signal:options.signal}, async (controls = {}) => {
+    const effective = {...options,signal:controls.signal ?? options.signal,timeoutMs:controls.timeoutMs ?? timeoutMs};
+    const previous = queues.get(invocation.home) || Promise.resolve();
+    const current = previous.catch(()=>{}).then(()=>runOne(effective,invocation));
+    queues.set(invocation.home,current);
+    try { return await current; } finally { if (queues.get(invocation.home) === current) queues.delete(invocation.home); }
+  });
 }
 
 async function runOne({prompt,cwd = process.cwd(),timeoutMs = 180000,onEvent = ()=>{},signal,purpose = 'decide',sourceRunId,runId},invocation) {
@@ -88,7 +97,7 @@ async function runOne({prompt,cwd = process.cwd(),timeoutMs = 180000,onEvent = (
       catch { safe.healthRecordError='无法保存模型调用健康记录'; }
       return safe;
     };
-    try { child=spawnManaged(invocation.bin,invocation.args,{cwd,windowsHide:true,env:invocation.env,signal,timeoutMs:Math.min(Math.max(timeoutMs,1000),300000),stdio:['pipe','pipe','pipe']}); }
+    try { child=spawnManaged(invocation.bin,invocation.args,{cwd,windowsHide:true,env:invocation.env,signal,timeoutMs,stdio:['pipe','pipe','pipe']}); }
     catch(error){return finish({ok:false,text:'',error:`Hermes 启动失败：${error.message}`});}
     child.stdout.on('data',data=>{
       const text=decoder.write(data);stdout+=text;buffer+=text;

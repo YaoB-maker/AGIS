@@ -1,5 +1,12 @@
 // AGIS 原生前端：仅消费现有 API，视图状态不改变后端任务。
 let state = { adapters: [], runs: [], needsAttention: [] };
+let attentionExpanded = false;
+let dismissedAttention = new Set();
+try { const stored=JSON.parse(localStorage.getItem('agis-dismissed-results-v1') || '[]'); if(Array.isArray(stored)) dismissedAttention=new Set(stored.filter(key=>typeof key==='string')); } catch { /* 内存中的关闭状态仍可使用。 */ }
+let modelSettings = null;
+let modelChanging = false;
+let modelSettingsVersion = 0;
+let settingsLoading = false;
 let currentId = null;
 let sending = false;
 let stateLoading = false;
@@ -37,6 +44,11 @@ let uploadSequence = 0;
 let uploadsInFlight = 0;
 let uploadPreviewVersion = 0;
 let uploadLibraryVersion = 0;
+let relayRouting = null;
+let relayInventory = null;
+let relayChanging = false;
+let nativeAnswering = false;
+const nativeRepliesSent = new Set();
 const uploadExtensions = new Set('txt md csv json yaml yml xml html svg js mjs ts tsx jsx py css sql log png jpg jpeg webp gif pdf docx xlsx'.split(' '));
 
 function validUploadFile(file) {
@@ -149,7 +161,7 @@ async function loadState() {
     if (!Array.isArray(data.runs) || !Array.isArray(data.adapters)) throw new Error('状态数据不完整');
     state = { ...data, needsAttention: list(data.needsAttention) };
     if (data.modelHealth) renderHealth(data.modelHealth);
-    if (data.mainAgent?.name) $('main-agent-label').textContent = '主控：' + data.mainAgent.name;
+    if (data.mainAgent?.name) $('main-agent-label').textContent = '主控：'+data.mainAgent.name;
     $('connection-notice').hidden = true;
     renderAdapters();
     renderRuns();
@@ -198,17 +210,36 @@ function renderHistory() {
 }
 
 function renderAttention() {
-  const seen=new Set();
-  const items=list(state.needsAttention).flatMap(g=>list(g.items).map(it=>({...it,runId:g.runId}))).filter(it=>{const key=it.title+'|'+it.reason;if(seen.has(key))return false;seen.add(key);return true;});
-  const button=it=>`<button class="attention-item" data-run="${esc(it.runId)}"><span>${esc(it.title)}</span><span>${esc(it.reason || '查看执行结果')}</span>${icon('arrow')}</button>`;
-  const wasOpen=$('attention').querySelector('details')?.open;
+  const all=attentionItems();
+  const items=all.filter(it=>!dismissedAttention.has(it.key));
   $('attention').hidden=!items.length;
-  $('attention').innerHTML=items.length ? `<div class="attention-title">${icon('alert')}${items.length} 类结果需要查看</div>`+items.slice(0,2).map(button).join('')+(items.length>2?`<details ${wasOpen?'open':''}><summary>展开其余 ${items.length-2} 类历史问题</summary>${items.slice(2).map(button).join('')}</details>`:'') : '';
+  $('attention-show').hidden=!all.length;
+  $('attention-count').textContent=`结果 ${all.length}`;
+  $('attention-summary').textContent=`${items.length} 项结果待查看`;
+  $('attention-toggle').setAttribute('aria-expanded',String(attentionExpanded));
+  $('attention-list').hidden=!attentionExpanded;
+  $('attention-list').innerHTML=items.map(it=>`<button class="attention-item" data-run="${esc(it.runId)}"><span><strong>${esc(it.title)}</strong><small>${esc(it.reason || '查看执行结果')}</small></span>${icon('arrow')}</button>`).join('');
+}
+function attentionItems() {
+  const seen=new Set();
+  return list(state.needsAttention).flatMap(g=>list(g.items).map(it=>({...it,runId:g.runId,key:JSON.stringify([g.runId,it.taskId || it.base,it.status,it.title,it.reason])}))).filter(it=>{if(seen.has(it.key))return false;seen.add(it.key);return true;});
+}
+function persistAttention() {
+  try { localStorage.setItem('agis-dismissed-results-v1',JSON.stringify([...dismissedAttention])); } catch { /* 不阻塞关闭操作。 */ }
+}
+function dismissAttention() {
+  attentionItems().forEach(it=>dismissedAttention.add(it.key));
+  attentionExpanded=false;persistAttention();renderAttention();
+  $('attention-show').focus();
+}
+function reopenAttention() {
+  dismissedAttention.clear();attentionExpanded=true;persistAttention();renderAttention();
+  $('attention-toggle').focus();
 }
 
 function renderAdapters() {
   const quota = { subscription:'订阅', credits:'积分', api:'按量', free:'免费' };
-  $('adapters').innerHTML = state.adapters.length ? state.adapters.map(a => `<div class="adapter-row"><span class="adapter-avatar" aria-hidden="true">${esc(String(a.name || a.id || '?').slice(0,1))}</span><div class="adapter-info"><div class="adapter-name">${esc(a.name || a.id)} <span class="badge">${esc(quota[a.quota] || '未分类')}</span></div><div class="adapter-reason">${esc(a.reason || a.installation?.reason || '未提供检查说明')}</div><div class="adapter-evidence">${[['installation','本地安装'],['connection','连接测试'],['actualCall','实际调用']].map(([key,label])=>{const evidence=a[key] || {}; const unknown=evidence.ok==null; return `<span class="badge ${unknown?'':evidence.ok?'good':'failed'}" title="${esc(evidence.error || evidence.reason || '')}">${label}：${unknown?'未验证':evidence.ok?'通过':'需处理'}</span>`;}).join('')}</div></div></div>`).join('') : '<div class="empty-detail">尚未收到执行器检查结果。</div>';
+  $('adapters').innerHTML = state.adapters.length ? state.adapters.map(a => `<div class="adapter-row"><span class="adapter-avatar" aria-hidden="true">${esc(String(a.name || a.id || '?').slice(0,1))}</span><div class="adapter-info"><div class="adapter-name">${esc(a.name || a.id)} <span class="badge">${esc(quota[a.quota] || '未分类')}</span></div><div class="adapter-reason">${esc(a.reason || a.installation?.reason || '未提供检查说明')}</div><div class="adapter-routing">${esc(a.id==='hermes'?'模型来源：AGIS 主控设置':a.configuration?.source==='native_cli_unread'?'模型来源：原生 CLI 配置；AGIS 未覆盖，具体型号未验证':'模型来源：执行器自身配置，详见下方记录')}</div><div class="adapter-evidence">${[['installation','本地安装'],['connection','连接测试'],['actualCall','实际调用']].map(([key,label])=>{const evidence=a[key] || {}; const unknown=evidence.ok==null; return `<span class="badge ${unknown?'':evidence.ok?'good':'failed'}" title="${esc(evidence.error || evidence.reason || '')}">${label}：${unknown?'未验证':evidence.ok?'通过':'需处理'}</span>`;}).join('')}</div></div></div>`).join('') : '<div class="empty-detail">尚未收到执行器检查结果。</div>';
   $('adapter-check-time').textContent = state.generatedAt ? `最近读取 ${time(state.generatedAt,true)} · 安装、连接测试与实际调用分别记录` : '尚未收到检查结果';
   $('adapters').innerHTML += state.adapters.map(a=>{
     const config=a.configuration;
@@ -229,7 +260,9 @@ function renderWorkflow() {
 function setView(view) {
   $('workspace-view').hidden = view !== 'workspace';
   $('history-view').hidden = view !== 'history';
-  $('page-label').textContent = view === 'history' ? '运行记录' : '工作台';
+  if($('discovery-view'))$('discovery-view').hidden=view!=='discovery';
+  if($('projects-view'))$('projects-view').hidden=view!=='projects';
+  $('page-label').textContent = view==='projects'?'项目与目标':view === 'discovery'?'待办建议':view === 'history' ? '运行记录' : '对话';
   $('inspector-toggle').hidden = view !== 'workspace';
   document.querySelectorAll('[data-view]').forEach(button => {
     const active = button.dataset.view === view;
@@ -239,6 +272,8 @@ function setView(view) {
   });
   setSidebar(false);
   if (view === 'history') renderHistory();
+  if(view==='discovery')window.agisDiscovery?.refresh();
+  if(view==='projects')window.agisProjects?.refresh();
 }
 
 function setSidebar(open) {
@@ -297,6 +332,52 @@ function taskStatus(task) {
   return ({running:{label:'执行中',css:'running',icon:'activity'},pending:{label:'等待执行',css:'',icon:'clock'},failed:{label:'执行失败',css:'failed',icon:'alert'},rejected:{label:'验收未通过',css:'failed',icon:'alert'},timeout:{label:'执行超时',css:'bad',icon:'clock'},cancelled:{label:'已停止',css:'',icon:'close'}})[task.status] || {label:'状态待确认',css:'',icon:'clock'};
 }
 
+function relayBaseId(value) {
+  return String(value || '').replace(/-relay\d+(?:-r\d+)?$/,'').replace(/-r\d+$/,'');
+}
+
+function fundingLabel(value) {
+  return {
+    credits:'积分',
+    subscription:'订阅额度',
+    free:'免费额度',
+    cash_balance:'现金余额',
+    metered:'按量计费',
+    unknown:'额度未知',
+  }[value] || String(value || '额度未知');
+}
+
+function relayRoleLabel(value) {
+  return {main:'主控',execute:'执行',verify:'验收',reflect:'复盘'}[value] || String(value || '角色未知');
+}
+
+function relayCandidateName(relay) {
+  return relay?.adapterId || relay?.modelId || relay?.candidateId || '未记录候选';
+}
+
+function relayReason(value) {
+  const text=String(value || '');
+  if (/balance|余额|insufficient|credit|402/i.test(text)) return '原候选余额或额度不足';
+  return text || '未记录原因';
+}
+
+function relayEvidenceHTML(routing) {
+  const relays=list(routing?.relays);
+  if (!relays.length) return '';
+  const initialOrder=list(routing?.initial?.config?.fundingOrder);
+  const order=initialOrder.length ? initialOrder : ['credits','subscription','free','cash_balance','metered','unknown'];
+  return `<section class="relay-evidence" aria-label="Agent 接力证据链"><div class="relay-evidence-head"><strong>Agent 接力 · 积分优先</strong><span>${esc(order.map(fundingLabel).join(' → '))}</span></div><div class="relay-chain">${relays.map((relay,index)=>{
+    const from=relay.fromAdapterId || relayCandidateName(relay.from);
+    const to=relay.toAdapterId || relayCandidateName(relay.to);
+    const fromFunding=relay.fromFunding || relay.from?.funding;
+    const toFunding=relay.toFunding || relay.to?.funding;
+    const route=[fromFunding,toFunding].filter(Boolean).map(fundingLabel).join(' → ');
+    const status=relay.status || (relay.decision==='selected'?'已接力':relay.decision==='stopped'?'已停止':'已记录');
+    const excluded=list(relay.excluded).map(item=>`${item.candidateId ? esc(item.candidateId)+'：' : ''}${esc(item.reason || '候选被排除')}`).join('<br>');
+    return `<div class="relay-node"><span class="relay-node-icon">${icon(index ? 'arrow':'layers')}</span><div class="relay-node-body"><div class="relay-node-title"><span>${esc(String(index+1).padStart(2,'0'))} · ${esc(relayRoleLabel(relay.role))}</span><span class="badge ${relay.decision==='stopped'?'bad':'good'}">${esc(status)}</span></div><div class="relay-route">${esc(from)} → ${esc(to)}</div><p>${route?esc(route)+' · ':''}${esc(relayReason(relay.reason))}</p>${excluded?`<div class="relay-excluded"><strong>候选排除</strong><br>${excluded}</div>`:''}</div></div>`;
+  }).join('')}</div></section>`;
+}
+
 function renderDetail(data) {
   const detail = $('detail');
   const sameRun = renderedRun === currentId;
@@ -305,17 +386,23 @@ function renderDetail(data) {
   const meta = data.meta || {};
   const groups = new Map();
   for (const task of list(data.tasks)) {
-    const base = String(task.id || '').replace(/-r\d+$/,'');
+    const base = relayBaseId(task.id);
     if (!groups.has(base)) groups.set(base,[]);
     groups.get(base).push(task);
   }
-  for (const attempts of groups.values()) attempts.sort((a,b) => (Number(a.attempt)||1)-(Number(b.attempt)||1));
+  for (const attempts of groups.values()) attempts.sort((a,b) => {
+    const relayOrder=(Number(Boolean(a.relayOf))-Number(Boolean(b.relayOf)));
+    if(relayOrder)return relayOrder;
+    const attempt=(Number(a.attempt)||1)-(Number(b.attempt)||1);
+    return attempt || String(a.id).localeCompare(String(b.id));
+  });
   const latest = [...groups.values()].map(attempts => attempts[attempts.length-1]);
   const passed = latest.filter(t => taskStatus(t).css === 'good').length;
   const failed = latest.filter(t => ['failed','bad'].includes(taskStatus(t).css)).length;
   const status = runStatus({...meta,badCount:failed});
   let html = `<div class="run-head"><div class="workflow-eyebrow">运行结果</div><h2>${esc(meta.goal || '未命名目标')}</h2><div class="run-caption"><span>${esc(time(meta.startedAt,true))}</span><span>·</span><span>${esc(meta.adapter || '未记录执行器')}</span><span class="badge ${status.css}">${status.label}</span></div></div><div class="summary-bar"><span class="badge">${groups.size} 项任务</span>${passed ? `<span class="badge good">${passed} 项验收通过</span>` : ''}${failed ? `<span class="badge failed">${failed} 项需查看</span>` : ''}</div><div class="run-actions">${meta.finishedAt && latest.some(t=>taskStatus(t).css!=='good') ? `<button class="secondary-action" data-retry="${esc(currentId)}">继续未完成的工作</button>` : ''}<button class="secondary-action" data-learning="${esc(currentId)}">只读经验预览</button></div>`;
   if (['interrupted','cancelled'].includes(meta.status)) html += `<p class="job-note">${meta.status==='interrupted'?'运行已中断':'运行已停止'}，以下仅为已经保留的任务结果。</p>`;
+  html += relayEvidenceHTML(data.routing);
   if (!groups.size) html += '<div class="empty-detail">任务数据尚未生成。<br>运行中会自动更新。</div>';
   for (const [base,attempts] of groups) {
     const status = taskStatus(attempts[attempts.length-1]);
@@ -324,10 +411,12 @@ function renderDetail(data) {
       const earlier = task !== attempts[attempts.length-1];
       if (earlier) html += `<details class="earlier-attempt" data-key="attempt-${esc(task.id)}"><summary>此前尝试 · 第 ${esc(task.attempt || 1)} 次</summary>`;
       const label = taskStatus(task);
-      if (attempts.length > 1) html += `<div class="attempt-label">第 ${esc(task.attempt || 1)} 次尝试</div>`;
-      html += `<div class="task-body"><span class="badge ${label.css}">${label.label}</span>${task.summary ? `<p class="task-summary">${esc(task.summary)}</p>` : ''}`;
+      if (attempts.length > 1) html += `<div class="attempt-label">${task.relayOf?`接力尝试 · 原任务 ${esc(task.relayOf)}`:`第 ${esc(task.attempt || 1)} 次尝试`}</div>`;
+      html += `<div class="task-body"><span class="badge ${label.css}">${label.label}</span>`;
+      if(task.relayOf) html += `<div class="relay-provenance"><span class="badge good">积分优先接力</span><span class="badge">${esc(relayRoleLabel(task.relayRole))}</span><span class="badge">原候选 ${esc(task.originalAdapterId || '未记录')}</span><span class="badge">新候选 ${esc(task.adapterId || '未记录')}</span></div>`;
+      if (task.summary) html += `<p class="task-summary">${esc(task.summary)}</p>`;
       if (task.failure) html += `<div class="failure"><p><strong>卡在：</strong>${esc(task.failure.blockedAt || '未说明')}</p><p><strong>已改：</strong>${esc(task.failure.changed || '未说明')}</p><p><strong>下次：</strong>${esc(task.failure.nextApproach || '未说明')}</p></div>`;
-      if (task.verify) html += `<div class="verdict ${task.verify.verdict === 'pass' ? 'pass' : 'fail'}"><b>${task.verify.verdict === 'pass' ? '独立验收通过' : '独立验收未通过'}</b>${esc(task.verify.reason || '未提供验收说明')}</div>`;
+      if (task.verify) html += `<div class="verdict ${task.verify.verdict === 'pass' ? 'pass' : 'fail'}"><b>${task.verify.verdict === 'pass' ? task.verify.independenceBasis === 'provider_only' ? 'Provider 级独立验收通过' : '独立验收通过' : '独立验收未通过'}</b>${esc(task.verify.reason || '未提供验收说明')}${task.verify.independenceBasis === 'provider_only' ? '<small>账户身份未验证；本次按用户允许的宽松独立性规则验收。</small>' : ''}</div>`;
       html += `<details class="evidence" data-key="${esc(task.id)}"><summary>查看改动与执行证据</summary><dl><dt>任务</dt><dd>${esc(task.id)}</dd><dt>目标</dt><dd>${esc(task.goal || '未记录')}</dd><dt>修改范围</dt><dd>${esc(list(task.allowedPaths).join('\n') || '未记录')}</dd><dt>验收标准</dt><dd>${esc(list(task.acceptance).join('\n') || '未记录')}</dd><dt>执行器</dt><dd>${esc(task.adapterId || '未记录')}</dd><dt>耗时</dt><dd>${typeof task.durationMs === 'number' ? esc((task.durationMs/1000).toFixed(1)) + ' 秒' : '未记录'}</dd><dt>文件</dt><dd>${esc(list(task.changedFiles).join('\n') || '未报告改动')}</dd><dt>命令</dt><dd>${esc(list(task.commands).join('\n') || '未报告命令')}</dd>${task.notes ? `<dt>备注</dt><dd>${esc(task.notes)}</dd>` : ''}</dl></details></div>`;
       if (earlier) html += '</details>';
     }
@@ -335,7 +424,7 @@ function renderDetail(data) {
   }
   if (data.learning) {
     const learning = data.learning;
-    const label = learning.saved ? 'Hermes 已更新经验' : learning.status === 'reviewed' ? 'Hermes 已复盘，未新增经验' : 'Hermes 经验整理未完成';
+    const label = learningLabel(learning);
     html += `<div class="workflow-note">${icon('history')}<strong>${label}</strong><p>${esc(learning.error || (learning.saved ? list(learning.changedFiles).join('、') : '任务结果与验收结论已保留。'))}</p></div>`;
   }
   html += `<details class="run-technical" data-key="run-meta"><summary>运行标识与时间</summary><p>${esc(meta.runId || currentId)}<br>开始：${esc(meta.startedAt || '未记录')}<br>结束：${esc(meta.finishedAt || '尚未结束')}</p></details>`;
@@ -349,7 +438,16 @@ function renderDetail(data) {
 function scrollChat() { $('chat-scroll').scrollTop = $('chat-scroll').scrollHeight; }
 const terminal = job => ['succeeded','failed','cancelled','interrupted'].includes(job.status);
 const activeJob = () => [...jobs.values()].find(job => !terminal(job));
-const jobLabel = job => ({succeeded:'已完成',failed:'需要处理',cancelled:'已停止',interrupted:'已中断'})[job.status] || ({planning:'正在理解目标',executing:'正在执行',verifying:'正在验收',reflecting:'正在整理经验'})[job.phase] || '处理中';
+const jobLabel = job => ({succeeded:'已完成',failed:'需要处理',cancelled:'已停止',interrupted:'已中断'})[job.status] || ({planning:'正在理解目标',executing:'正在执行',waiting_user:'等待你的回应',verifying:'正在验收',reflecting:'正在整理经验'})[job.phase] || '处理中';
+function learningLabel(learning={}) {
+  if(learning.saved)return '复盘完成 · 已记录候选经验';
+  return {queued:'等待后台复盘',running:'后台复盘中',succeeded:'复盘完成 · 未新增方法',reviewed:'复盘完成 · 未新增方法',skipped:'已跳过复盘',cancelled:'复盘已取消',interrupted:'复盘已中断',failed:'复盘失败'}[learning.status] || '复盘状态未验证';
+}
+function planningLabel(progress={}) {
+  const label={preparing_context:'准备主控上下文',starting_agent:'启动 Hermes 运行环境',waiting_model:'等待主控模型答复',tool_activity:'主控发生工具调用',planned:'主控已返回决策',planning_failed:'本次规划未完成'}[progress.stage] || '正在规划';
+  const seconds=Math.max(0,Math.floor(Number(progress.elapsedMs || 0)/1000));
+  return `${label} · 已等待 ${seconds} 秒${progress.lastTool?' · 最近工具：'+progress.lastTool:''}`;
+}
 
 function showAction(text, error = false) {
   $('action-notice').hidden = !text;
@@ -358,9 +456,11 @@ function showAction(text, error = false) {
 }
 function describeError(error) {
   const message = String(error?.message || error || '请求失败');
-  if (/402|balance|quota|credit|余额|insufficient/i.test(message)) return '余额不足或额度已用完，请检查模型账户后再试。' + (/[\u4e00-\u9fff]/.test(message) ? ' ' + message : '');
+  if (/model.*(?:not available|not found|does not exist)|model_not_found/i.test(message)) return '当前模型名称或分组不可用，请在设置中填写中转站支持的准确模型 ID。原始错误：' + message;
+  if (/\b402\b|insufficient[ _-]*(?:balance|quota|credits?|funds)|quota[ _-]*exceeded|usage[ _-]*limit|out of (?:credits|quota)|余额不足|额度(?:不足|耗尽|用完)/i.test(message)) return '余额不足或额度已用完，请检查模型账户后再试。' + (/[\u4e00-\u9fff]/.test(message) ? ' ' + message : '');
   if (/401|403|unauthorized|forbidden/i.test(message)) return '模型服务拒绝访问，请在设置中检查密钥和服务地址。';
-  if (/timeout|aborted|fetch|network|连接/i.test(message)) return '连接未完成，正在核对后台记录。可以使用相同请求重试。';
+  if (/[\u4e00-\u9fff]/.test(message)) return message;
+  if (/timeout|aborted|fetch|network/i.test(message)) return '网络请求未完成，请检查连接后重试。';
   return message;
 }
 async function api(url, options = {}) {
@@ -374,13 +474,42 @@ function savePending(value) {
   pending = value;
   try { if (value) sessionStorage.setItem('agis-pending',JSON.stringify(value)); else sessionStorage.removeItem('agis-pending'); } catch { /* 内存保留请求标识。 */ }
 }
+function pendingNativeQuestion(job=activeJob()) {
+  if(!job)return null;
+  const settled=new Set(job.events.filter(e=>e.type==='native_settled').map(e=>e.promptId));
+  return job.events.find(e=>e.type==='native_request'&&!settled.has(e.promptId)&&!nativeRepliesSent.has(job.id+':'+e.promptId)) || null;
+}
+async function answerNativeQuestion(jobId,promptId,answer,{inputId}={}){
+  if(nativeAnswering||stopping)return false;
+  const job=jobs.get(jobId);
+  if(!job||terminal(job)||!job.events.some(e=>e.type==='native_request'&&e.promptId===promptId)){showAction('该问题已结束，请查看最新状态。',true);return false;}
+  nativeAnswering=true;syncBusy();showAction('正在把回答发送给 Hermes…');
+  try{
+    await post('/api/jobs/'+encodeURIComponent(jobId)+'/respond',{promptId,answer});
+    nativeRepliesSent.add(jobId+':'+promptId);
+    if(inputId){const input=$(inputId);if(input&&input.value.trim()===answer){input.value='';autoGrow(input);}}
+    persistUploadDraft();showAction('回答已发送，Hermes 将继续当前任务。');
+    await loadJobs();return true;
+  }catch(error){showAction('回答尚未确认，文字已保留。'+describeError(error),true);return false;}
+  finally{nativeAnswering=false;syncBusy();}
+}
 function syncBusy() {
   const active = activeJob();
-  const busy = recovering || sending || amending || Boolean(active);
-  $('send-btn').disabled = busy || control.paused || learningRestoring || uploadBlocked();
+  const question=pendingNativeQuestion(active);
+  const replying=question?.kind==='clarify';
+  const busy = recovering || sending || amending || modelChanging || Boolean(active);
+  for(const id of ['chat-workspace-open','chat-workspace-current','chat-workspace-browse','chat-workspace-apply','chat-workspace-default'])$(id).disabled=busy||chatWorkspaceLoading;
+  $('chat-input').disabled=false;$('chat-input').readOnly=false;
+  $('send-btn').disabled = recovering || sending || nativeAnswering || stopping || amending || modelChanging || chatWorkspaceLoading || learningRestoring || (active?!replying:control.paused || uploadBlocked());
   $('upload-add').disabled = sending;
   $('upload-input').disabled = sending;
-  $('send-btn').querySelector('span').textContent = recovering ? '恢复记录中' : busy ? '协作中' : pending ? '重试本次请求' : '开始协作';
+  const sendLabel = recovering ? '恢复记录中' : nativeAnswering?'正在回答…':replying?'回答 Hermes':busy ? '协作中' : pending ? '重试本次请求' : '发送消息';
+  $('chat-input').placeholder=replying?'直接在这里回答 Hermes…':active?'任务运行中，可以先输入并保留草稿…':'发消息，或描述一个目标…';
+  $('send-btn').querySelector('span').textContent = sendLabel;
+  $('send-btn').setAttribute('aria-label',sendLabel);
+  $('send-btn').title=sendLabel;
+  $('settings-save').disabled = busy || learningRestoring || settingsLoading;
+  document.querySelectorAll('[data-model-profile]').forEach(button=>{button.disabled=busy || learningRestoring;});
   $('stop-btn').hidden = !active;
   $('stop-btn').disabled = stopping;
   $('stop-btn').textContent = stopping ? '正在停止…' : '停止工作';
@@ -391,9 +520,9 @@ function syncBusy() {
   $('control-status').textContent = control.paused ? '已暂停接单 · 当前工作继续，仍可查看与停止' : '正在接单';
   $('restore-confirm').disabled = busy || learningRestoring || !restoreCandidate;
   document.querySelectorAll('[data-restore-version]').forEach(button=>{button.disabled=busy || learningRestoring || button.dataset.restorable==='false';});
-  $('composer-hint').textContent = active ? `${jobLabel(active)} · 可停止工作或查看记录` : recovering ? '正在核对历史和进行中的工作' : control.paused ? '已暂停接单，点击“恢复接单”后可提交新目标' : 'Enter 发送 · Shift + Enter 换行';
+  $('composer-hint').textContent = replying?'Hermes 正在等待回答 · Enter 回答 · Shift + Enter 换行':question?.kind==='approval'?'请使用上方权限按钮选择；输入文字保留为草稿':active ? `${jobLabel(active)} · 可以输入草稿，提问后在此回答 · 可停止工作` : recovering ? '正在核对历史和进行中的工作' : control.paused ? '已暂停接单，点击“恢复接单”后可提交新目标' : 'Enter 发送 · Shift + Enter 换行';
   const draft=$('amend-message').value.trim();
-  $('amend-confirm').disabled = recovering || sending || amending || stopping || control.paused || learningRestoring || !amendJobId || !draft || $('amend-message').value.length>30000;
+  $('amend-confirm').disabled = recovering || sending || amending || modelChanging || stopping || control.paused || learningRestoring || !amendJobId || !draft || $('amend-message').value.length>30000;
   $('amend-confirm').textContent=amending?'正在等待旧工作清理…':'确认补充并建立新工作';
   $('amend-stop').hidden=!(active || amending);
   $('amend-stop').disabled=stopping;
@@ -421,8 +550,9 @@ function mergeJob(incoming) {
 function receiveEvent(id,event) {
   const job = jobs.get(id);
   if (!job || !event || typeof event.type !== 'string') return;
-  mergeJob({...job,events:[event],...(event.runId ? {runId:event.runId} : {})});
+  mergeJob({...job,events:[event],...(event.runId ? {runId:event.runId} : {}),...(event.type==='learning'?{learning:event}:{}),...(event.type==='progress'?{progress:event}:{}),...(event.type==='phase'?{phase:event.phase,needsUser:event.needsUser,reason:event.reason}:{})});
   if (event.type==='agent') $('main-agent-label').textContent = '主控：' + String(event.name || event.id || '主控');
+  if (event.type==='native_session' && event.model) $('model-current').textContent=event.model+' · Hermes';
   if (event.runId && !currentId) selectRun(event.runId);
   if (event.type==='job_end') { loadState(); if (currentId) loadDetail(currentId); loadHealth(); }
 }
@@ -461,10 +591,26 @@ function renderConversation() {
     else if (job.reason) html += `<p class="job-note">${esc(job.reason)}</p>`;
     if (job.policy || job.deadline) html += `<details class="event-log" data-key="policy-${esc(job.id)}"><summary>本次工作规则与期限</summary><p>规则版本：${esc(job.policy?.version || '未记录')} · 阶段：${esc(job.phase || '未记录')}</p>${job.deadline?`<p>截止时间：${esc(time(job.deadline,true))}</p>`:''}<pre class="preserve-text">${esc(job.policy?.rulesText || '')}</pre></details>`;
     for (const event of job.events) {
+      if(event.type==='native_session')html+=`<p class="job-note">原生 Hermes · ${esc(event.model || '沿用配置')} · ${esc(event.cwd || '')}。回合结束状态不等同于 AGIS 独立验收通过。</p>`;
       if (['reply','done'].includes(event.type)) html += `<div class="msg assistant"><div class="assistant-label">主控答复</div><div class="bubble">${esc(event.text)}</div></div>`;
       if (event.type==='plan') html += `<div class="plan-card"><div class="plan-head">已拆解为 ${list(event.tasks).length} 项任务</div>${list(event.tasks).map((task,i)=>`<div class="plan-item"><span class="plan-number">${i+1}</span><span>${esc(task.title || task.goal)}</span></div>`).join('')}</div>`;
     }
-    if (!terminal(job)) html += `<div class="status busy">${esc(lastStatus?.text || jobLabel(job))}</div>`;
+    const settled=new Set(job.events.filter(e=>e.type==='native_settled').map(e=>e.promptId));
+    if(!terminal(job)){
+      const streamed=job.events.filter(e=>e.type==='native_delta').map(e=>e.text||'').join('');
+      if(streamed)html+=`<div class="msg assistant"><div class="assistant-label">Hermes 实时答复</div><div class="bubble">${esc(streamed)}</div></div>`;
+      for(const request of job.events.filter(e=>e.type==='native_request'&&!settled.has(e.promptId))){
+        const key='native-answer-'+job.id+'-'+request.eventId;
+        html+=`<div class="plan-card"><div class="plan-head">${request.kind==='approval'?'Hermes 权限请求':'Hermes 需要澄清'}</div><p>${esc(request.text)}</p>${request.kind==='approval'?list(request.choices).map(choice=>`<button class="secondary-action" data-native-job="${esc(job.id)}" data-native-prompt="${esc(request.promptId)}" data-native-answer="${esc(choice)}">${esc(({once:'仅允许这一次',deny:'拒绝',session:'本会话允许',always:'始终允许'})[choice] || choice)}</button>`).join(''):`<textarea id="${esc(key)}" aria-label="回复 Hermes"></textarea><button class="secondary-action" data-native-job="${esc(job.id)}" data-native-prompt="${esc(request.promptId)}" data-native-input="${esc(key)}">发送回答</button>`}</div>`;
+      }
+    }
+    if (!terminal(job)) {
+      const seconds=Math.max(0,Math.floor((Date.now()-Date.parse(job.startedAt || new Date().toISOString()))/1000));
+      const activity=job.events.findLast(event=>['log','status','progress','phase'].includes(event.type));
+      const recent=activity?.text || (activity?.type==='progress'?planningLabel(activity):jobLabel(job));
+      html += `<div class="status busy" role="status">${esc(job.phase==='waiting_user'?jobLabel(job):job.phase==='planning' && job.progress ? planningLabel(job.progress) : lastStatus?.text || jobLabel(job))} · 已运行 ${seconds} 秒</div><p class="job-note">最近活动：${esc(recent)}${activity?.time?' · '+esc(time(activity.time,true)):''}<br>${job.phase==='waiting_user'?'澄清问题可直接在下方主输入框回答；权限请求请使用问题卡上的按钮。':'等待新的进度事件；计时仅表示等待时长，不能确认模型正在计算。'}</p>`;
+    }
+    if(job.learning) html+=`<div class="learning-status" role="status"><strong>${esc(learningLabel(job.learning))}</strong><span>${esc(job.learning.error || (job.learning.status==='skipped'?'此任务无需额外模型复盘。':'复盘状态不改变业务交付与验收结论。'))}</span>${['queued','running'].includes(job.learning.status)?`<button type="button" data-stop-learning="${esc(job.id)}">停止复盘</button>`:''}</div>`;
     const errorHtml = errors.map(event=>`<p>${esc(describeError(event.text || event.error || '工作失败'))}</p>`).join('');
     if (errorHtml) html += old ? `<details class="event-log old-errors" data-key="errors-${esc(job.id)}"><summary>此前的错误 · ${errors.length} 条</summary><div class="status err">${errorHtml}</div></details>` : `<div class="status err" role="status">${errorHtml}</div>`;
     if (['interrupted','cancelled'].includes(job.status)) html += `<p class="job-note">${job.status==='interrupted'?'工作已中断，未确认完成。':'工作已停止。'}可查看已保留的结果。</p>`;
@@ -476,9 +622,13 @@ function renderConversation() {
     html += `<button class="secondary-action amend-entry" data-amend="${esc(job.id)}">${icon('plus')}补充 / 纠正</button></section>`;
   }
   if (target.innerHTML !== html) {
+    const focused=target.contains?.(document.activeElement)&&document.activeElement?.tagName==='TEXTAREA'?{id:document.activeElement.id,start:document.activeElement.selectionStart,end:document.activeElement.selectionEnd}:null;
+    const drafts=[...target.querySelectorAll('textarea')].map(el=>[el.id,el.value]);
     target.innerHTML = html;
+    for(const [id,value]of drafts){const el=$(id);if(el)el.value=value;}
+    if(focused){const el=$(focused.id);if(el){el.focus({preventScroll:true});el.setSelectionRange(focused.start,focused.end);}}
     target.querySelectorAll('details').forEach(node=>{node.open=opened.has(node.dataset.key);});
-    if (nearBottom) scrollChat();
+    if (nearBottom&&!focused) scrollChat();
   }
   $('welcome').hidden = Boolean(legacy.length || jobs.size);
 }
@@ -507,7 +657,7 @@ async function loadJobs() {
   finally { jobsLoading=false; jobsTimer=setTimeout(loadJobs,activeJob()?2000:5000); }
 }
 async function submitWork(message, retryRunId) {
-  if (recovering || sending || amending || activeJob() || control.paused || learningRestoring) return;
+  if (recovering || sending || amending || modelChanging || chatWorkspaceLoading || activeJob() || control.paused || learningRestoring) return;
   if (!retryRunId && uploadBlocked()) { showAction('请等待附件上传完成，或移除上传失败的附件后再发送。',true); return; }
   const attachments=retryRunId ? [] : selectedUploadIds();
   sending=true; syncBusy(); showAction('正在提交工作…');
@@ -530,7 +680,14 @@ async function send(event) {
   event?.preventDefault();
   persistUploadDraft();
   const message = $('chat-input').value.trim() || (selectedUploads.length ? '请检查这些附件并说明内容与可完成的工作' : '');
-  if (message) await submitWork(message);
+  if(!message)return;
+  const active=activeJob();
+  if(active){
+    const question=pendingNativeQuestion(active);
+    if(question?.kind==='clarify'){await answerNativeQuestion(active.id,question.promptId,message,{inputId:'chat-input'});return;}
+    showAction(question?.kind==='approval'?'请使用上方权限按钮选择。输入文字已保留为草稿。':'草稿已保留，当前任务继续运行；Hermes 提问时可直接在这里回答。');return;
+  }
+  await submitWork(message);
 }
 async function stopWork() {
   const job = activeJob() || (amending ? jobs.get(amendInFlightJobId) : null);
@@ -569,6 +726,7 @@ function openAmend(id) {
   $('amend-dialog').showModal(); syncBusy(); $('amend-message').focus();
 }
 async function confirmAmend() {
+  if(modelChanging)return;
   saveAmendDraft();
   if ($('amend-confirm').disabled) return;
   const id=amendJobId;
@@ -603,6 +761,11 @@ function closeAmend() {
   $('amend-dialog').close(); amendJobId=null; syncBusy();
 }
 
+async function stopLearning(id) {
+  try { const job=await post(`/api/jobs/${encodeURIComponent(id)}/stop`);mergeJob(job);showAction('复盘已停止，业务交付与验收记录保留。'); }
+  catch(error) { showAction(describeError(error),true); }
+}
+
 async function previewArtifacts(id) {
   const version=++artifactListVersion;
   ++artifactVersion; artifactRunId=id; artifactFiles=[];
@@ -616,7 +779,16 @@ async function previewArtifacts(id) {
     artifactFiles=files;
     $('artifact-list').textContent='';
     $('artifact-list').innerHTML=files.map(file=>`<button class="artifact-file" data-artifact-path="${esc(file.path)}">${icon('file')}<span>${esc(file.path)}</span><small>${esc(file.kind || '文件')}</small></button>`).join('');
-    if (!files.length) $('artifact-list').textContent='这次运行没有可预览的交付物。';
+    if (!files.length) {
+      $('artifact-list').textContent='这次运行没有可预览的交付物，正在读取原因…';
+      try {
+        const availability=await api(`/api/run/${encodeURIComponent(id)}/artifact-status`);
+        if(version!==artifactListVersion)return;
+        $('artifact-list').textContent=availability.reason || '没有可预览文件；尚无完整的主机可用性说明。';
+        $('artifact-name').textContent='交付物可用性';
+        $('artifact-content').textContent=availability.reason || '请查看该运行的执行与验收记录。';
+      } catch { if(version===artifactListVersion) $('artifact-list').textContent='没有可预览文件，暂时无法读取原因；请查看执行与验收记录。'; }
+    }
   } catch(error) { if(version===artifactListVersion) $('artifact-list').textContent=describeError(error); }
 }
 async function previewArtifact(path) {
@@ -744,6 +916,12 @@ async function confirmLearningRestore() {
 }
 function renderHealth(health) {
   if (!health) return;
+  const actual=health.actualCall || {}, connection=health.connection || {};
+  const summary=actual.ok===true ? '实际对话已成功' : actual.ok===false ? '最近实际调用失败' : connection.ok===true ? '快速测试通过，实际对话尚未验证' : '实际对话尚未验证';
+  const tested=connection.ok===true ? '快速测试通过' : connection.ok===false ? describeError(connection.error || '快速测试未通过') : '快速测试尚未验证';
+  $('model-connection-summary').textContent=summary;
+  $('settings-connection-summary').innerHTML=`<strong>${esc(summary)}</strong><span>${actual.checkedAt?'实际调用记录：'+esc(time(actual.checkedAt,true)):'当前模型配置的记录'}${actual.ok===false && actual.error?' · '+esc(describeError(actual.error)):''}</span><small>${esc(tested)}${connection.checkedAt?' · '+esc(time(connection.checkedAt,true)):''}</small>`;
+  $('settings-connection-summary').classList.toggle('verified',actual.ok===true);
   $('model-health').innerHTML=[['installation','本地安装'],['connection','连接测试'],['actualCall','实际调用']].map(([key,label])=>{
     const item=health[key] || {};
     const unknown=item.ok==null || item.status==='untested';
@@ -751,39 +929,197 @@ function renderHealth(health) {
   }).join('');
 }
 async function loadHealth() {
+  if(modelSettings?.nativeHermes)return;
   try { renderHealth(await api('/api/health')); } catch { /* 保留上次证据，不伪造成功。 */ }
 }
+let chatWorkspace=null,chatWorkspaceLoading=false;
+function renderChatWorkspace(data){
+  chatWorkspace=data;
+  const label=data.selectedPath || 'Hermes 默认目录';
+  $('chat-workspace-current').textContent=label+' ▾';$('chat-workspace-current').title=label;
+  $('chat-workspace-recent').innerHTML=list(data.recent).map(root=>`<button class="secondary-action" type="button" data-chat-workspace="${esc(root)}">${esc(root)}</button>`).join('') || '<p>还没有选过工作区。</p>';
+  $('chat-workspace-state').textContent=data.selectedPath?'':'沿用 Hermes 的默认工作目录';
+}
+async function loadChatWorkspace(){
+  try{renderChatWorkspace(await api('/api/chat-workspace'));}catch(error){$('chat-workspace-state').textContent='工作区暂不可读';}
+}
+async function changeChatWorkspace(root,{pick=false}={}){
+  if(activeJob()||sending){showAction('请先停止当前任务再切换工作区。',true);return;}
+  if(chatWorkspaceLoading)return;
+  chatWorkspaceLoading=true;syncBusy();$('chat-workspace-error').textContent='';
+  showAction('');
+  $('chat-workspace-state').textContent=pick?'请在文件夹选择窗口中选择…':'正在切换…';
+  try{
+    const data=pick?await api('/api/chat-workspace/pick',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}',signal:AbortSignal.timeout(300000)}):await post('/api/chat-workspace',{path:root});
+    renderChatWorkspace(data);
+    if(!data.cancelled){$('chat-workspace-dialog').close();showAction('工作区已切换为：'+(data.selectedPath || 'Hermes 默认目录')+'。下一条消息使用该工作区。');}
+    else showAction('已取消选择，保留当前工作区。');
+  }catch(error){$('chat-workspace-error').textContent=describeError(error);showAction(describeError(error),true);await loadChatWorkspace();}
+  finally{chatWorkspaceLoading=false;syncBusy();}
+}
+function modelBusy() { return recovering || sending || amending || modelChanging || learningRestoring || Boolean(activeJob()); }
+function renderModelSettings(data) {
+  modelSettings=data;
+  if(data.nativeHermes){
+    $('model-current').textContent=(data.model || '沿用 Hermes')+' · 原生';
+    $('model-options').innerHTML='<p class="menu-empty">模型、工具和权限沿用 Hermes。请在 Hermes 中调整。</p>';
+    $('settings-form').hidden=true;
+    $('settings-connection-summary').textContent='已接入原生 Hermes Gateway，模型、工具和权限由 Hermes 管理。';
+    return;
+  }
+  $('settings-form').hidden=false;
+  $('model-current').textContent=data.model || '选择模型';
+  const profiles=list(data.profiles);
+  $('model-options').innerHTML=profiles.length ? profiles.map(profile=>{
+    const selected=profile.model===data.model && profile.baseUrl===data.baseUrl;
+    let host=profile.baseUrl;try{host=new URL(profile.baseUrl).host;}catch { /* 显示原始文本，并转义。 */ }
+    return `<button type="button" class="model-option" data-model-profile="${esc(profile.id)}" aria-pressed="${selected}" ${modelBusy()?'disabled':''}><span><strong>${esc(profile.model)}</strong><small>${esc(host)}</small></span>${selected?icon('check'):''}</button>`;
+  }).join('') : '<p class="menu-empty">在管理模型中保存配置后，即可在这里切换。</p>';
+}
+async function loadModelSettings() {
+  if(modelChanging)return;
+  const version=++modelSettingsVersion;
+  try {
+    const data=await api('/api/settings');
+    if(version===modelSettingsVersion && !modelChanging)renderModelSettings(data);
+  } catch { if(version===modelSettingsVersion && !modelSettings) $('model-current').textContent='配置暂不可读'; }
+}
+async function selectModel(id) {
+  if(modelBusy()) { showAction('请等待当前工作结束或停止后再切换模型。');return; }
+  ++modelSettingsVersion;modelChanging=true;syncBusy();
+  try {
+    const data=await post('/api/settings/select',{id});
+    renderModelSettings(data);$('model-menu').open=false;
+    showAction(`已切换为 ${data.model}，用于后续工作。`);
+    await loadHealth();
+  } catch(error) { showAction(describeError(error),true); }
+  finally { modelChanging=false;syncBusy(); }
+}
+
+function relayHealthLabel(value) {
+  return {ready:'可用',exhausted:'额度耗尽',cooldown:'冷却中',offline:'离线',auth_failed:'认证失败',unknown:'状态未知'}[value] || String(value || '状态未知');
+}
+
+function relayCandidateHTML(candidate) {
+  const remainingKnown=candidate.remaining!=null&&candidate.remaining!==''&&Number.isFinite(Number(candidate.remaining));
+  const percentKnown=candidate.usedPercent!=null&&candidate.usedPercent!==''&&Number.isFinite(Number(candidate.usedPercent));
+  const amountKnown=remainingKnown||percentKnown;
+  const amount=amountKnown
+    ? remainingKnown
+      ? `${Number(candidate.remaining)}${candidate.unit?` ${candidate.unit}`:''}`
+      : `已用 ${Number(candidate.usedPercent)}%`
+    : '未知';
+  return `<div class="relay-candidate"><div class="relay-candidate-main"><strong>${esc(candidate.modelId || candidate.adapterId || candidate.candidateId)}</strong><small>${esc(candidate.adapterId || '候选来源未记录')} · ${esc(relayHealthLabel(candidate.health))}</small></div><div class="relay-tags"><span class="badge ${candidate.funding==='credits'?'good':''}">${esc(fundingLabel(candidate.funding))}</span><span class="badge">${amountKnown?'余额已知':'余额未知'}${amountKnown?` · ${esc(amount)}`:''}</span><span class="badge ${candidate.identityVerified?'good':''}">${candidate.identityVerified?'身份已验证':'身份未验证'}</span></div></div>`;
+}
+
+function renderAgentRelay() {
+  if (!relayRouting?.config) return;
+  const config=relayRouting.config;
+  $('relay-enabled').checked=config.enabled===true;
+  $('relay-enabled').disabled=relayChanging;
+  const order=list(relayRouting.fundingOrder);
+  $('relay-order').innerHTML=`固定额度顺序：<strong>积分优先</strong> · ${esc(order.map(fundingLabel).join(' → '))}`;
+  const candidates=list(relayInventory?.candidates);
+  const roles=['main','execute','verify','reflect'];
+  const roleHtml=roles.map(role=>{
+    const configured=list(relayRouting.roleOrder?.[role]);
+    const rank=new Map(configured.map((id,index)=>[id,index]));
+    const eligible=candidates.filter(candidate=>list(candidate.roleCapabilities).includes(role)).sort((left,right)=>(rank.get(left.candidateId)??Number.MAX_SAFE_INTEGER)-(rank.get(right.candidateId)??Number.MAX_SAFE_INTEGER));
+    return `<section class="relay-role"><div class="relay-role-head"><strong>${esc(relayRoleLabel(role))}候选</strong><span>${eligible.length} 个可用记录</span></div>${eligible.length?eligible.slice(0,4).map(relayCandidateHTML).join(''):'<p class="relay-empty">当前库存中没有承担该角色的候选。</p>'}</section>`;
+  }).join('');
+  const warnings=list(relayInventory?.warnings);
+  $('relay-inventory').innerHTML=`<p class="relay-empty"><strong>积分优先</strong> · ${esc(order.map(fundingLabel).join(' → '))}<br>已按角色汇总最新只读库存</p>${roleHtml}${warnings.length?`<div>${warnings.slice(0,4).map(warning=>`<p class="relay-warning">库存提示：${esc(warning)}</p>`).join('')}</div>`:''}`;
+  $('relay-status').textContent=config.enabled
+    ? '已启用。只在余额不足时由主机按固定额度顺序选择一次；配置在每项工作开始时冻结。'
+    : '已停用。新的工作不会自动切换模型，执行中的工作仍按开始时的配置完成或停止。';
+}
+
+async function loadAgentRelay() {
+  if(!relayRouting) $('relay-inventory').textContent='正在读取只读候选库存…';
+  const [routingResult,inventoryResult]=await Promise.allSettled([api('/api/routing'),api('/api/model-inventory')]);
+  if(routingResult.status==='rejected') {
+    $('relay-status').textContent='接力配置读取失败：'+describeError(routingResult.reason);
+    return;
+  }
+  const routing=routingResult.value;
+  if(!routing || !routing.config || !Array.isArray(routing.fundingOrder)) {
+    $('relay-status').textContent='接力配置格式不完整，暂不能修改。';
+    return;
+  }
+  relayRouting=routing;
+  relayInventory=inventoryResult.status==='fulfilled'
+    ? inventoryResult.value
+    : {candidates:[],warnings:['只读库存暂时无法读取：'+describeError(inventoryResult.reason)],gatewayReachable:false};
+  renderAgentRelay();
+}
+
+async function toggleAgentRelay() {
+  if(relayChanging || !relayRouting?.config) return;
+  const next=$('relay-enabled').checked;
+  relayChanging=true; $('relay-enabled').disabled=true;
+  $('relay-status').textContent=next?'正在启用自动接力…':'正在停用自动接力…';
+  try {
+    const config=await api('/api/routing',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:next})});
+    relayRouting={...relayRouting,config,roleOrder:config.roleOrder || relayRouting.roleOrder};
+    renderAgentRelay();
+  } catch(error) {
+    $('relay-enabled').checked=!next;
+    $('relay-status').textContent='接力配置保存失败：'+describeError(error);
+  } finally {
+    relayChanging=false;
+    $('relay-enabled').disabled=false;
+  }
+}
+
 async function openSettings() {
+  if(modelChanging || settingsLoading) { showAction('模型配置正在更新，请稍候。');return; }
+  $('model-menu').open=false;$('workspace-menu').open=false;
   setSidebar(false); $('settings-dialog').showModal();
-  $('settings-status').textContent='正在读取设置…'; $('settings-save').disabled=true;
+  $('settings-content').scrollTop=0;
+  $('settings-dialog').scrollTop=0;
+  $('settings-close').focus({preventScroll:true});
+  const version=++modelSettingsVersion;
+  settingsLoading=true;$('settings-status').textContent='正在读取设置…'; $('settings-save').disabled=true;
+  $('settings-status').classList.toggle('err',false);
   $('settings-key').value=''; $('settings-clear-key').checked=false;
   try {
     const data=await api('/api/settings');
+    if(version!==modelSettingsVersion)return;
+    renderModelSettings(data);
+    if(data.nativeHermes)return;
     $('settings-url').value=data.baseUrl || ''; $('settings-model').value=data.model || '';
     $('settings-key').placeholder=data.hasApiKey ? '已保存密钥，留空保留' : '尚未设置密钥';
     $('settings-status').textContent='密钥只在输入新值或勾选清空时更新。';
-    $('settings-save').disabled=false;
     await loadHealth();
   } catch(error) { $('settings-status').textContent=describeError(error); }
-  await loadRuntimeCompat();
+  finally { settingsLoading=false;syncBusy(); }
+  await Promise.all([loadRuntimeCompat(),loadAgentRelay()]);
 }
 async function saveSettings(event) {
-  event?.preventDefault(); $('settings-save').disabled=true;
+  event?.preventDefault();
+  if(modelBusy() || settingsLoading)return;
+  ++modelSettingsVersion;modelChanging=true;syncBusy();
   const patch={baseUrl:$('settings-url').value.trim(),model:$('settings-model').value.trim()};
   if ($('settings-clear-key').checked) patch.apiKey='';
   else if ($('settings-key').value) patch.apiKey=$('settings-key').value;
   try {
     const data=await api('/api/settings',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(patch)});
+    renderModelSettings(data);
     $('settings-key').value=''; $('settings-clear-key').checked=false;
     $('settings-key').placeholder=data.hasApiKey?'已保存密钥，留空保留':'尚未设置密钥';
-    $('settings-status').textContent='设置已保存。连接测试和实际调用分别记录。'; await loadHealth();
+    $('settings-status').textContent='已保存到快捷模型，可从输入框旁切换。'; await loadHealth();
   } catch(error) { $('settings-status').textContent=describeError(error); }
-  finally { $('settings-save').disabled=false; }
+  finally { modelChanging=false;syncBusy(); }
 }
 async function checkHealth() {
-  $('settings-check').disabled=true; $('settings-status').textContent='正在测试已保存的配置，会产生一次模型调用…';
-  try { const result=await post('/api/health/check'); $('settings-status').textContent=result.ok?'连接测试通过。':describeError(result.error || '连接测试失败'); await loadHealth(); }
-  catch(error) { $('settings-status').textContent=describeError(error); }
+  $('settings-check').disabled=true; $('settings-status').textContent='正在快速测试已保存的配置（最多 15 秒），会产生一次模型调用…';
+  $('settings-status').classList.toggle('err',false);
+  try {
+    const result=await post('/api/health/check');
+    $('settings-status').textContent=result.ok?'快速测试通过。':'快速测试未通过：'+describeError(result.error || '未收到有效答复')+'。已保存配置保留；不会自动重试。';
+    $('settings-status').classList.toggle('err',!result.ok);
+    await loadHealth();
+  } catch(error) { $('settings-status').textContent='未收到快速测试结果：'+describeError(error);$('settings-status').classList.toggle('err',true); }
   finally { $('settings-check').disabled=false; }
 }
 
@@ -791,8 +1127,19 @@ function autoGrow(input) { input.style.height = 'auto'; input.style.height = Mat
 function openAgents() { setSidebar(false); $('agents-dialog').showModal(); }
 
 window.addEventListener('DOMContentLoaded',() => {
+  window.addEventListener('agis:discovery-submitted',event=>{
+    if(!event.detail?.job?.id)return;
+    mergeJob(event.detail.job);setView('workspace');showAction('已按预览确认的原契约提交工作。');
+  });
+  window.addEventListener('agis:discovery-draft',event=>{
+    const message=event.detail?.message;if(typeof message!=='string'||message.length>100000)return;
+    setView('workspace');$('chat-input').value=message;autoGrow($('chat-input'));persistUploadDraft();$('chat-input').focus();
+    showAction('建议已带入草稿，检查要求后由你发送；尚未创建工作。');
+  });
+  window.addEventListener('agis:discovery-run',event=>{if(typeof event.detail?.runId==='string')selectRun(event.detail.runId);});
   restoreUploadDraft();
   renderWorkflow();
+  setInspector(false);
   renderAdapters();
   renderHistory();
   const compactLayout = window.matchMedia('(max-width:1050px)');
@@ -828,6 +1175,20 @@ window.addEventListener('DOMContentLoaded',() => {
     $('chat-input').focus();
   });
   document.addEventListener('click',event => {
+    const workspace=event.target.closest('[data-chat-workspace]');
+    if(workspace){changeChatWorkspace(workspace.dataset.chatWorkspace);return;}
+    const native=event.target.closest('[data-native-job]');
+    if(native){
+      const answer=native.dataset.nativeInput?$(native.dataset.nativeInput).value:native.dataset.nativeAnswer;
+      answerNativeQuestion(native.dataset.nativeJob,native.dataset.nativePrompt,answer,{inputId:native.dataset.nativeInput});return;
+    }
+    const profile=event.target.closest('[data-model-profile]');
+    if(profile) { selectModel(profile.dataset.modelProfile);return; }
+    for(const id of ['model-menu','attachment-menu','workspace-menu']) {
+      if(!event.target.closest('#'+id)) $(id).open=false;
+    }
+    const stopLearningButton=event.target.closest('[data-stop-learning]');
+    if(stopLearningButton){stopLearning(stopLearningButton.dataset.stopLearning);return;}
     const remove=event.target.closest('[data-upload-remove]');
     if (remove) { removeSelectedUpload(remove.dataset.uploadRemove); return; }
     const upload=event.target.closest('[data-upload-preview]');
@@ -872,6 +1233,11 @@ window.addEventListener('DOMContentLoaded',() => {
   };
   $('inspector-close').onclick = () => { setInspector(false); $('inspector-toggle').focus(); };
   $('settings-button').onclick = openSettings;
+  $('model-manage').onclick = openSettings;
+  $('model-menu').addEventListener('toggle',()=>{if($('model-menu').open)loadModelSettings();});
+  $('attention-dismiss').onclick=dismissAttention;
+  $('attention-show').onclick=reopenAttention;
+  $('attention-toggle').onclick=()=>{attentionExpanded=!attentionExpanded;renderAttention();};
   $('pause-btn').onclick=togglePaused;
   $('policy-button').onclick=openPolicy;
   $('policy-close').onclick=()=>$('policy-dialog').close();
@@ -883,6 +1249,7 @@ window.addEventListener('DOMContentLoaded',() => {
   $('restore-dialog').addEventListener('cancel',event=>{event.preventDefault();closeRestore();});
   $('settings-form').addEventListener('submit',saveSettings);
   $('settings-check').onclick = checkHealth;
+  $('relay-enabled').onchange = toggleAgentRelay;
   $('settings-close').onclick = () => { $('settings-key').value=''; $('settings-dialog').close(); };
   $('settings-dialog').addEventListener('close',()=>{ $('settings-key').value=''; });
   $('retry-confirm').onclick = confirmRetry;
@@ -903,14 +1270,22 @@ window.addEventListener('DOMContentLoaded',() => {
   $('artifact-dialog').addEventListener('cancel',event=>{event.preventDefault();closeArtifacts();});
   $('reconnect').onclick = () => { loadState(); loadConversation(); };
   document.addEventListener('keydown',event => {
-    if (event.key === 'Escape') { setSidebar(false); setInspector(false); }
+    if (event.key === 'Escape') { setSidebar(false); setInspector(false); for(const id of ['model-menu','attachment-menu','workspace-menu']) { if($(id).open){$(id).open=false;$(id).querySelector('summary')?.focus();} } }
   });
   document.addEventListener('visibilitychange',() => {
     if (!document.hidden) { loadState(); if(recovering) loadConversation(); else loadJobs(); if (currentId) loadDetail(currentId); }
   });
   syncBusy();
+  $('chat-workspace-open').onclick=()=>changeChatWorkspace(null,{pick:true});
+  $('chat-workspace-current').onclick=async()=>{await loadChatWorkspace();$('chat-workspace-path').value=chatWorkspace?.selectedPath || '';$('chat-workspace-error').textContent='';$('chat-workspace-dialog').showModal();};
+  $('chat-workspace-close').onclick=()=>$('chat-workspace-dialog').close();
+  $('chat-workspace-browse').onclick=()=>changeChatWorkspace(null,{pick:true});
+  $('chat-workspace-form').onsubmit=event=>{event.preventDefault();changeChatWorkspace($('chat-workspace-path').value.trim());};
+  $('chat-workspace-default').onclick=()=>changeChatWorkspace(null);
+  loadChatWorkspace();
   loadControl();
   loadConversation();
   loadHealth();
+  loadModelSettings();
   loadState();
 });

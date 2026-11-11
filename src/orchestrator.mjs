@@ -6,10 +6,12 @@
 //   2. 每个任务一有结论就回调出去落盘，不等整批跑完。
 
 import fs from "node:fs";
+import path from "node:path";
 import { makeResult, renderTaskPrompt, TASK_STATUS } from "./contract.mjs";
 import { getAdapter } from "./adapters/registry.mjs";
 import { runMock } from "./adapters/mock.mjs";
 import { checkBoundary, snapshot } from "./guard.mjs";
+import { sanitizeExecutionResult } from "./diagnostics.mjs";
 
 /**
  * @param {object} p
@@ -21,7 +23,7 @@ import { checkBoundary, snapshot } from "./guard.mjs";
  * @param {(task:object, result:object)=>void} [p.onTaskDone] 任务一有结论就回调
  */
 export async function executeAll({ tasks, adapter, concurrency = 2, log = () => {},
-  onTaskStart, onTaskDone, enforceBoundary = true, signal }) {
+  onTaskStart, onTaskDone, enforceBoundary = true, signal, adapterRunners = {} }) {
   if (!Number.isInteger(concurrency) || concurrency < 1) throw new Error('concurrency 必须是正整数');
   const results = new Map();
   let cursor = 0;
@@ -34,11 +36,17 @@ export async function executeAll({ tasks, adapter, concurrency = 2, log = () => 
   }
   const cancelled = () => makeResult({ status: TASK_STATUS.CANCELLED, summary: '已取消，保留现场证据',
     failure: { blockedAt: '用户取消', changed: '保留已产生的改动', nextApproach: '续做前核查证据' } });
-  function takeSnapshot(cwd) {
+  function takeSnapshot(cwd, allowedPaths) {
     // guard.snapshot historically swallows missing-root errors. Refuse that false empty snapshot.
-    if (!fs.statSync(cwd).isDirectory()) throw new Error('工作目录不是目录');
-    fs.readdirSync(cwd);
-    return snapshot(cwd);
+    const base = path.resolve(cwd), parsed = path.parse(base);
+    let current = parsed.root;
+    for (const part of base.slice(parsed.root.length).split(path.sep).filter(Boolean)) {
+      current = path.join(current, part);
+      if (fs.lstatSync(current).isSymbolicLink()) throw new Error('工作目录包含符号链接或目录联接');
+    }
+    if (!fs.lstatSync(base).isDirectory()) throw new Error('工作目录不是目录');
+    fs.readdirSync(base);
+    return snapshot(base, { allowedPaths });
   }
   async function worker() {
     while (cursor < tasks.length) {
@@ -50,25 +58,33 @@ export async function executeAll({ tasks, adapter, concurrency = 2, log = () => 
       await onTaskStart?.(task);
       if (signal?.aborted) { await finish(task, cancelled()); continue; }
       log(`▶ 开始 ${task.id}（${task.title}）→ ${adapterId}`);
-      let before, boundaryError, res;
+      let before, after, boundaryError, res;
       if (enforceBoundary && adapterId !== 'mock') {
-        try { before = takeSnapshot(task.cwd); }
+        try { before = takeSnapshot(task.cwd, task.allowedPaths); }
         catch (e) { boundaryError = `执行前边界检查失败：${e.message}`; }
       }
       try {
         if (boundaryError) res = { ok: false, text: '', error: boundaryError };
         else if (adapterId === 'mock') res = await runMock({ task, signal });
-        else res = await getAdapter(adapterId).run({ prompt: renderTaskPrompt(task), cwd: task.cwd, timeoutMs: task.budgetMs, signal });
+        else {
+          const custom = adapterRunners[adapterId];
+          const run = typeof custom === 'function' ? custom : custom?.run;
+          res = run
+            ? await run({ prompt: renderTaskPrompt(task), cwd: task.cwd, timeoutMs: task.budgetMs, signal })
+            : await getAdapter(adapterId).run({ prompt: renderTaskPrompt(task), cwd: task.cwd, timeoutMs: task.budgetMs, signal });
+        }
       } catch (e) {
         res = { ok: false, text: '', error: `执行器异常：${e?.message || e}`, cancelled: signal?.aborted || e?.name === 'AbortError' };
       }
       if (!res || typeof res !== 'object') res = { ok: false, text: '', error: '执行器没有返回结果对象' };
+      res = sanitizeExecutionResult(res);
       const result = makeResult({ ...extractResult(res), durationMs: Number(res.durationMs) || 0 });
       result.execution = { ok: res.ok === true, error: res.error || null, raw: res.raw ?? null,
         cancelled: Boolean(res.cancelled), timedOut: Boolean(res.timedOut), interrupted: Boolean(res.interrupted) };
       if (before) {
         try {
-          const boundary = checkBoundary(before, takeSnapshot(task.cwd), task.allowedPaths);
+          after = takeSnapshot(task.cwd, task.allowedPaths);
+          const boundary = checkBoundary(before, after, task.allowedPaths);
           result.evidence.observedChanges = [...boundary.inside, ...boundary.outside];
           if (boundary.outside.length) {
             result.boundaryViolation = boundary.outside;
@@ -82,11 +98,22 @@ export async function executeAll({ tasks, adapter, concurrency = 2, log = () => 
           }
         } catch (e) { boundaryError = `执行后边界检查失败：${e.message}`; }
       }
+      if (before && (before.complete !== true || after?.complete !== true)) {
+        const reason = before.complete !== true
+          ? `执行前边界快照不完整：${before.incompleteReason || '原因未知'}`
+          : `执行后边界快照不完整：${after?.incompleteReason || '原因未知'}`;
+        boundaryError ||= reason;
+        result.evidence.notes = [result.evidence.notes, reason].filter(Boolean).join('；');
+      }
       if (boundaryError) {
         result.boundaryError = boundaryError;
         if (![TASK_STATUS.CANCELLED, TASK_STATUS.INTERRUPTED].includes(result.status)) result.status = TASK_STATUS.FAILED;
         result.failure = { blockedAt: boundaryError, changed: '保留现场，未回滚', nextApproach: '恢复边界检查后再验收' };
       }
+      result.evidence.boundaryChecked = Boolean(before && after)
+        && before.complete === true
+        && after.complete === true
+        && !boundaryError;
       if (signal?.aborted && !res.interrupted) {
         result.status = TASK_STATUS.CANCELLED;
         result.failure ||= cancelled().failure;
@@ -104,6 +131,9 @@ export async function executeAll({ tasks, adapter, concurrency = 2, log = () => 
 /** 从 worker 的输出里取结果 JSON。取不到就当失败处理——绝不当成功。 */
 export function extractResult(res) {
   const text = String(res?.text || '');
+  const stderr = String(res?.raw?.stderr || '');
+  const diagnostic = stderr.trim().split(/\r?\n/).filter(line => /^\s*(?:ERROR|FATAL)\b|insufficient[ _-]*(?:balance|quota|credits?|funds)|usage[ _-]*limit|out of (?:credits|quota)|余额不足|额度(?:不足|耗尽|用尽)/i.test(line)).slice(-4).join(' | ');
+  const error = [res?.error, diagnostic && !String(res?.error || '').includes(diagnostic) ? `原生诊断：${diagnostic}` : ''].filter(Boolean).join('；');
   let obj;
   const start = text.indexOf('{'), end = text.lastIndexOf('}');
   if (start !== -1 && end > start) {
@@ -111,7 +141,7 @@ export function extractResult(res) {
   }
   if (res?.ok === true && !res.cancelled && !res.timedOut && !res.interrupted && ['ok', 'failed'].includes(obj?.status)) return obj;
   const status = res?.interrupted ? TASK_STATUS.INTERRUPTED : res?.cancelled ? TASK_STATUS.CANCELLED : TASK_STATUS.FAILED;
-  const reason = res?.error || (res?.ok ? '执行器没有按契约交回 JSON' : '执行器没有成功返回');
+  const reason = error || (res?.ok ? '执行器没有按契约交回 JSON' : '执行器没有成功返回');
   return { status, summary: reason,
     evidence: { ...obj?.evidence, notes: [obj?.evidence?.notes, text.slice(0, 4000)].filter(Boolean).join('；') },
     failure: obj?.failure || { blockedAt: res?.ok ? '交差格式不合规' : reason,

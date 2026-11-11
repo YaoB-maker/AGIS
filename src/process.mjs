@@ -1,4 +1,7 @@
 import { spawn } from 'node:child_process';
+import path from 'node:path';
+import { invokeAgent, recordAgentProcess } from './agent-budget.mjs';
+import { redactDiagnostics } from './diagnostics.mjs';
 
 /** Return the real ChildProcess; managedClose waits for both close and tree termination. */
 export function spawnManaged(command, args, options) {
@@ -10,7 +13,7 @@ export function spawnManaged(command, args, options) {
   });
   const state = { cancelled: false, timedOut: false, stopError: null, error: null };
   child.managedState = state;
-  let closed = false;
+  let closed = false, agentPid, processRecordError;
   let stopping;
   let timer;
   const stop = (reason = 'cancelled') => {
@@ -42,13 +45,23 @@ export function spawnManaged(command, args, options) {
   };
   child.stop = stop;
   const onAbort = () => stop('cancelled');
-  child.managedClose = new Promise(resolve => {
+  const observeProcess = info => {
+    try { recordAgentProcess(info); }
+    catch (error) { processRecordError ??= error; }
+  };
+  child.once('spawn', () => {
+    agentPid = child.pid;
+    observeProcess({ pid: agentPid, startedAt: new Date().toISOString() });
+  });
+  child.managedClose = new Promise((resolve, reject) => {
     child.on('error', e => { state.error = e.message; });
     child.once('close', async (code, exitSignal) => {
       closed = true;
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
       await stopping;
+      if (agentPid) observeProcess({ pid: agentPid, closed: true });
+      if (processRecordError) { reject(processRecordError); return; }
       resolve({ ...state, code, signal: exitSignal });
     });
   });
@@ -59,7 +72,29 @@ export function spawnManaged(command, args, options) {
 }
 
 /** Shared CLI lifecycle. Partial stdout/stderr survive cancellation and timeout. */
-export async function runManaged(command, args, { input, signal, timeoutMs, ...options } = {}) {
+export async function runManaged(command, args, { agentCall = true, adapterId, purpose = 'execute', ...options } = {}) {
+  const work = (controls = {}) => runProcess(command, args, {
+    ...options, ...controls,
+    ...(controls.timeoutMs === undefined ? {} : { timeout: controls.timeoutMs }),
+  });
+  if (!agentCall || options.signal?.aborted) return work();
+  // Existing callers are native adapters. Utilities and previews must pass agentCall:false.
+  adapterId ??= nativeAdapterId(command, args);
+  return invokeAgent({ adapterId, purpose, timeoutMs: options.timeout === undefined ? options.timeoutMs : options.timeout, signal: options.signal }, work);
+}
+
+function nativeAdapterId(command, args = []) {
+  args = Array.isArray(args) ? args : [];
+  const bin = path.basename(String(command ?? '')).replace(/\.(exe|cmd|bat)$/i, '').toLowerCase();
+  if (args[0] === 'exec') return 'codex';
+  if (args.includes('--output-format') && args.includes('json')) return 'claude';
+  if (args.includes('--permission-mode')) return 'qoder';
+  if (args.includes('@deepseek-ai/dsh')) return 'dsh';
+  if (bin.startsWith('qodercli')) return 'qoder';
+  return bin;
+}
+
+async function runProcess(command, args, { input, signal, timeoutMs, ...options } = {}) {
   const started = Date.now();
   if (signal?.aborted) return { ok: false, text: '', raw: null, cancelled: true, durationMs: 0, error: '已取消（未启动）' };
   let child;
@@ -73,9 +108,10 @@ export async function runManaged(command, args, { input, signal, timeoutMs, ...o
     child.stdin.end(input);
   }
   const end = await child.managedClose;
+  const safeStderr = redactDiagnostics(stderr);
   const error = [end.cancelled ? '已取消' : end.timedOut ? `超时（${timeoutMs}ms）` : '', end.stopError,
-    end.error, inputError, end.code !== 0 ? `退出码 ${end.code}：${stderr.trim().slice(0, 500)}` : ''].filter(Boolean).join('；') || null;
-  return { ok: !error, text: stdout.trim(), raw: { exitCode: end.code, exitSignal: end.signal, stderr },
+    end.error, inputError, end.code !== 0 ? `退出码 ${end.code}：${safeStderr.trim().slice(0, 500)}` : ''].filter(Boolean).join('；') || null;
+  return { ok: !error, text: stdout.trim(), raw: { exitCode: end.code, exitSignal: end.signal, stderr: safeStderr },
     cancelled: end.cancelled, timedOut: end.timedOut, interrupted: Boolean(end.stopError),
-    durationMs: Date.now() - started, error };
+    durationMs: Date.now() - started, error: error ? redactDiagnostics(error) : null };
 }

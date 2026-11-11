@@ -3,7 +3,8 @@
 // 不然重派等于把同一件事再赌一遍，纯粹浪费额度。
 
 import { classifyFailure } from './policy.mjs';
-import { makeTask } from "./contract.mjs";
+import { makeTask, taskBaseId } from "./contract.mjs";
+export { taskBaseId };
 
 const MAX_ATTEMPTS = 2; // 首次 + 改派一次。第三次基本是在烧钱碰运气。
 
@@ -55,6 +56,64 @@ export function buildRetryTask(task, result, run) {
   return retry;
 }
 
+function sourceFor(task) {
+  return {
+    candidateId: task.executionSource?.at(-1)?.candidateId || `adapter:${task.adapterId || 'unknown'}`,
+    adapterId: task.adapterId || null,
+    providerId: task.adapterId || null,
+    accountId: null,
+    modelId: null,
+    identityVerified: false,
+  };
+}
+
+function candidateSource(candidate) {
+  return {
+    candidateId: candidate.candidateId || null,
+    adapterId: candidate.adapterId || null,
+    providerId: candidate.providerId || null,
+    accountId: candidate.accountId || null,
+    modelId: candidate.modelId || null,
+    identityVerified: candidate.identityVerified === true,
+  };
+}
+
+export function makeRelayTask({ task, result, candidate, role = 'execute' }) {
+  if (!task || !candidate || !candidate.adapterId) throw new Error('接力任务缺少原任务或目标执行器');
+  const base = taskBaseId(task.id);
+  const observed = (result?.evidence?.observedChanges || task.allowedPaths)
+    .map(value => String(value).replace(/\\/g, '/'))
+    .filter(Boolean);
+  const priorSources = Array.isArray(task.executionSource) && task.executionSource.length
+    ? task.executionSource
+    : [sourceFor(task)];
+  const sources = [...priorSources, candidateSource(candidate)];
+  const context = [
+    task.goal,
+    '',
+    '—— 以下是主机记录的执行接力现场 ——',
+    `上一个执行器余额或额度不足：${result?.failure?.blockedAt || result?.summary || '明确余额失败'}`,
+    `主机在允许范围内观察到的现有改动：${observed.length ? observed.join('、') : '无文件改动'}`,
+    '保留当前工作目录中的现有改动，不要回滚、清空或重复覆盖未知工作。',
+    '继续完成原目标和原验收标准；范围、预算和验收要求没有改变。',
+  ];
+  return makeTask({
+    id: `${base}-relay1`,
+    title: `${task.title.replace(/（改派）$/, '')}（接力）`,
+    goal: context.join('\n'),
+    acceptance: task.acceptance,
+    allowedPaths: task.allowedPaths,
+    cwd: task.cwd,
+    budgetMs: task.budgetMs,
+    attempt: 1,
+    adapterId: candidate.adapterId,
+    relayOf: task.relayOf || base,
+    relayRole: role,
+    originalAdapterId: task.originalAdapterId || task.adapterId || null,
+    executionSource: sources,
+  });
+}
+
 /** 计算下一轮要改派的任务。返回空数组表示没有可改派的。 */
 export function planRetries(tasks, results, verdicts, run) {
   const retries = [];
@@ -62,9 +121,11 @@ export function planRetries(tasks, results, verdicts, run) {
     const r = results.get(t.id)?.result;
     if (!r) continue;
     const v = verdicts.get(t.id);
+    // Missing verifier identity/evidence cannot be repaired by repeating a writer.
+    if (v?.incomplete === true && v.retryable === false) continue;
     const failed = r.status === "failed" || r.status === "rejected" || v?.verdict === "fail";
     if (!failed) continue;
-    const kind=classifyFailure([r.summary,r.failure?.blockedAt,v?.reason].filter(Boolean).join(' '));
+    const kind=classifyFailure([r.summary,r.failure?.blockedAt,r.execution?.raw?.stderr,v?.reason].filter(Boolean).join(' '));
     if(['balance','auth'].includes(kind.category || kind.kind || kind.code))continue;
     const retry = buildRetryTask(t, r, { ...run, verifyInfo: verdicts });
     if(retry && kind.retryable)retry.retryDelayMs=(kind.category||kind.kind)==='rate_limit'?2000:1000;

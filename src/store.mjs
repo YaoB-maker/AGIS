@@ -29,7 +29,20 @@ export function writeJson(file, obj) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const temp = file + ".tmp-" + process.pid;
   fs.writeFileSync(temp, JSON.stringify(obj, null, 2), "utf8");
-  fs.renameSync(temp, file);
+  try {
+    for(let attempt=0;;attempt++){
+      try { fs.renameSync(temp,file);break; }
+      catch(error){
+        if(!['EPERM','EACCES','EBUSY'].includes(error.code)||attempt>=5)throw error;
+        // Windows readers / scanners can briefly deny replacing a shared file.
+        // Keep the old record intact, retry for at most 155ms, then report failure.
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,5*2**attempt);
+      }
+    }
+  } catch(error) {
+    try{fs.rmSync(temp,{force:true});}catch{}
+    throw error;
+  }
 }
 
 export function readJson(file) {

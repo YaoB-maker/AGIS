@@ -56,6 +56,7 @@ function configurationFor(id, cwd) {
  *   id        唯一标识
  *   name      显示名
  *   quota     额度类型：subscription（订阅，沉没成本）/ credits（积分）/ api（按量，真金白银）
+ *   roleCapabilities 显式声明的接力角色；不从安装状态推断
  *   strengths 擅长什么，用来跟任务标签匹配
  *   run()     执行一次
  *   probe()   可用性检查，返回 {ok, reason}
@@ -65,6 +66,7 @@ export const ADAPTERS = [
     id: "claude",
     name: "Claude Code",
     quota: "subscription",
+    roleCapabilities: ["execute", "verify"],
     strengths: ["code", "review", "shell", "general"],
     run: runClaude,
     probe: async () => {
@@ -76,6 +78,7 @@ export const ADAPTERS = [
     name: "Codex",
     // runCodex does not override model/provider/endpoint; native billing is unknown.
     quota: "unknown",
+    roleCapabilities: ["execute", "verify"],
     strengths: ["code", "review", "refactor"],
     run: runCodex,
     probe: async () => {
@@ -86,6 +89,7 @@ export const ADAPTERS = [
     id: "magpie",
     name: "Magpie 网关",
     quota: "api",
+    roleCapabilities: [],
     strengths: ["general", "chat", "analyze"],
     run: runMagpie,
     probe: probeMagpie,
@@ -94,6 +98,7 @@ export const ADAPTERS = [
     id: "qoder",
     name: "Qoder",
     quota: "credits",
+    roleCapabilities: ["execute", "verify"],
     strengths: ["code", "frontend", "ide"],
     run: runQoder,
     probe: () => probeQoder(),
@@ -102,6 +107,7 @@ export const ADAPTERS = [
     id: "dsh",
     name: "DeepSeek Harness",
     quota: "api",
+    roleCapabilities: ["execute"],
     strengths: ["general", "code", "orchestrate"],
     run: runDsh,
     probe: probeDsh,
@@ -110,6 +116,7 @@ export const ADAPTERS = [
     id: "workbuddy",
     name: "WorkBuddy",
     quota: "credits",
+    roleCapabilities: [],
     strengths: ["docs", "research", "office"],
     run: async () => ({
       ok: false,
@@ -124,6 +131,7 @@ export const ADAPTERS = [
     id: "trae",
     name: "Trae",
     quota: "credits",
+    roleCapabilities: [],
     strengths: ["frontend"],
     run: async () => ({
       ok: false,
@@ -138,6 +146,7 @@ export const ADAPTERS = [
     id: "mock",
     name: "Mock",
     quota: "free",
+    roleCapabilities: [],
     strengths: ["test"],
     run: runMock,
     probe: async () => ({ ok: true, reason: "本地假执行器" }),
@@ -151,7 +160,7 @@ export function getAdapter(id) {
 }
 
 /** 所有 adapter 的可用性体检。 */
-function localHealth(a) {
+export function localAdapterHealth(a) {
   const binaries = { claude: resolveClaudeBin, codex: resolveCodexBin, qoder: resolveQoderBin, dsh: () => 'dsh', magpie: () => 'magpie' };
   const installed = a.id === 'mock' || Boolean(binaries[a.id] && localExecutable(binaries[a.id]()));
   const supported = !['workbuddy', 'trae'].includes(a.id);
@@ -168,17 +177,17 @@ export async function healthCheck(cwd = process.cwd()) {
   const out = [];
   for (const a of ADAPTERS) {
     try {
-      const r = localHealth(a);
+      const r = localAdapterHealth(a);
       out.push({ id: a.id, name: a.name, quota: a.quota, ...r, configuration: configurationFor(a.id, cwd) });
     } catch (e) {
-      out.push({ id: a.id, name: a.name, quota: a.quota, ...localHealth({ id: 'unavailable' }), ok: false, reason: '本地检查失败', configuration: configurationFor(a.id, cwd) });
+      out.push({ id: a.id, name: a.name, quota: a.quota, ...localAdapterHealth({ id: 'unavailable' }), ok: false, reason: '本地检查失败', configuration: configurationFor(a.id, cwd) });
     }
   }
   try {
     const health = modelHealth(cwd);
     out.push({ id: 'hermes', name: 'Hermes 主控', quota: 'api', ...health, ok: health.actualCall.ok === true, reason: health.actualCall.status === 'untested' ? health.installation.reason : health.actualCall.ok ? '最近实际调用成功' : health.actualCall.error, configuration: configurationFor('hermes', cwd) });
   } catch {
-    out.push({ id: 'hermes', name: 'Hermes 主控', quota: 'api', ...localHealth({ id: 'unavailable' }), reason: '模型设置或健康记录无法读取', configuration: configurationFor('hermes', cwd) });
+    out.push({ id: 'hermes', name: 'Hermes 主控', quota: 'api', ...localAdapterHealth({ id: 'unavailable' }), reason: '模型设置或健康记录无法读取', configuration: configurationFor('hermes', cwd) });
   }
   return out;
 }

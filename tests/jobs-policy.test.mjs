@@ -166,3 +166,45 @@ test('invalid budgets are rejected and a synchronous stop never starts the agent
   assert.equal(job.status,'cancelled');
   assert.equal(job.error,undefined);
 });
+
+test('原生无时限任务等待回答超过15分钟仍运行，手动停止仍有效',async t=>{
+  t.mock.timers.enable({apis:['setTimeout','Date']});
+  let signal;
+  const f=await fixture(t,async(_message,emit,options)=>{
+    signal=options.signal;emit({type:'phase',phase:'waiting_user',needsUser:true,reason:'等待回答'});
+    await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}));
+  },null);
+  const job=f.jobs.submit({message:'等待用户回答',requestId:'no-limit'});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(job.deadline,null);assert.equal(job.policy.limits.jobBudgetMs,null);
+  assert.doesNotMatch(job.policy.rulesText,/最多 15 分钟/);
+  t.mock.timers.tick(30*60*1000);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(signal.aborted,false);assert.equal(job.status,'running');assert.equal(job.phase,'waiting_user');
+  await f.jobs.stop(job.id);assert.equal(job.status,'cancelled');assert.equal(job.reason,'user_cancelled');
+});
+
+test('原生无时限任务超过原15分钟后可正常完成',async t=>{
+  t.mock.timers.enable({apis:['setTimeout','Date']});let finish;
+  const f=await fixture(t,()=>new Promise(resolve=>{finish=resolve;}),null);
+  const job=f.jobs.submit({message:'较长任务',requestId:'long-success'});await new Promise(resolve=>setImmediate(resolve));
+  t.mock.timers.tick(16*60*1000);finish();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(job.status,'succeeded');assert.equal(job.reason,null);
+});
+
+test('HTTP原生入口显式传递无时限，规则面板与实际工作一致',async t=>{
+  const {startServer}=await import('../src/web/server.mjs');const {createJobs}=await import('../src/jobs.mjs');
+  const cwd=fs.mkdtempSync(path.join(os.tmpdir(),'agis-native-limit-'));
+  let passedBudget;
+  const {server,port}=await startServer({cwd,port:0,createJobManager:options=>{
+    passedBudget=options.budgetMs;return createJobs({...options,createAgent:()=>({handle:async(_m,_e,{signal})=>new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}))})});
+  }});
+  t.after(async()=>{server.closeAllConnections();await new Promise(r=>server.close(r));fs.rmSync(cwd,{recursive:true,force:true});});
+  const base=`http://127.0.0.1:${port}`;
+  assert.equal(passedBudget,null);
+  const rules=await(await fetch(base+'/api/policy')).json();assert.equal(rules.limits.jobBudgetMs,null);
+  const job=await(await fetch(base+'/api/jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:'等待测试',requestId:'native-http'})})).json();
+  assert.equal(job.deadline,null);assert.equal(job.policy.hash,rules.hash);
+  await new Promise(resolve=>setImmediate(resolve));
+  const stopped=await(await fetch(base+'/api/jobs/'+job.id+'/stop',{method:'POST'})).json();assert.equal(stopped.status,'cancelled');
+});

@@ -143,6 +143,40 @@ test('launch-check checks configured Hermes runtime paths without running it', a
   assert.match(missingSource.stderr, /AGIS_HERMES_ROOT/);
 });
 
+test('doctor includes routing inventory without claiming an actual model call', async t => {
+  const requests=[];
+  const port=await fixture(t,(req,res)=>{
+    requests.push({method:req.method,url:req.url});
+    res.setHeader('Content-Type','application/json');
+    if(req.url==='/v1/models'){
+      res.end(JSON.stringify({data:[{
+        id:'auto/writer-b',owned_by:'writer-provider',tool_call:true,structured_output:true,
+      }]}));
+      return;
+    }
+    if(req.url==='/v1/magpie/quotas'){
+      res.end(JSON.stringify({data:[{
+        provider:'writer-provider',kind:'credits',accountId:'raw-account-must-not-print',
+        windows:[{name:'credits',unit:'credits',remaining:12}],
+      }]}));
+      return;
+    }
+    res.statusCode=404;
+    res.end('{"error":"not found"}');
+  });
+  const result=await run([cli,'doctor'],{
+    env:{...process.env,MAGPIE_URL:`http://127.0.0.1:${port}`,MAGPIE_KEY:'private-key'},
+  });
+  assert.equal(result.code,0,result.stderr);
+  assert.match(result.stdout,/Agent 接力/);
+  assert.match(result.stdout,/积分优先/);
+  assert.match(result.stdout,/实际调用.*另行/);
+  assert.doesNotMatch(result.stdout,/raw-account-must-not-print|private-key/);
+  assert.ok(requests.length>=2);
+  assert.ok(requests.every(request=>request.method==='GET'));
+  assert.deepEqual(requests.map(request=>request.url).sort(),['/v1/magpie/quotas','/v1/models']);
+});
+
 test('demo closes metadata and persists simulated verdicts with no network or model subprocess', async t => {
   const dir = temp(t);
   const guard = path.join(dir, 'guard.mjs');

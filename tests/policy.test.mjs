@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 test('policy snapshots are stable, content hashed and isolated from caller mutation', async () => {
   const { policySnapshot } = await import('../src/policy.mjs');
   const first = policySnapshot();
-  assert.deepEqual(first.limits, {jobBudgetMs:900000,maxTasks:4,maxAttempts:2,maxContinuations:3});
+  assert.deepEqual(first.limits, {jobBudgetMs:900000,maxTasks:4,maxAttempts:2,maxContinuations:3,reflectionBudgetMs:45000});
   assert.ok(first.version);
   assert.match(first.rulesText, /[\u4e00-\u9fff]/);
   const { hash, ...content } = first;
@@ -32,4 +32,15 @@ test('failure classification separates permanent credentials/balance from transi
     [new Error('something broke'), 'unknown', false],
     [null, 'unknown', false],
   ]) assert.deepEqual(classifyFailure(error), {category:kind,retryable});
+});
+
+test('policy permits one host-controlled balance relay and still stops auth failures', async () => {
+  const { policySnapshot } = await import('../src/policy.mjs');
+  const { relayDecision } = await import('../src/model-routing.mjs');
+  const policy = policySnapshot();
+  assert.match(policy.rulesText, /主机.*余额.*接力/);
+  assert.match(policy.rulesText, /每个角色.*1 次/);
+  assert.match(policy.rulesText, /模型.*不得.*选择|不得由模型.*选择/);
+  assert.equal(relayDecision({ category: 'auth' }).relay, false);
+  assert.equal(relayDecision({ category: 'balance' }).relay, true);
 });

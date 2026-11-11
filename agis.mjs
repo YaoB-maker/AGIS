@@ -6,8 +6,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
+import { pathToFileURL } from "node:url";
 import { buildHermesInvocation } from "./src/adapters/hermes.mjs";
-import { makeTask, TASK_STATUS } from "./src/contract.mjs";
+import { makeTask, TASK_STATUS, taskBaseId } from "./src/contract.mjs";
 import { planTask } from "./src/planner.mjs";
 import { executeAll } from "./src/orchestrator.mjs";
 import { planRetries } from "./src/retry.mjs";
@@ -16,6 +17,8 @@ import { healthCheck } from "./src/adapters/registry.mjs";
 import { createRun, listRuns, writeJson } from "./src/store.mjs";
 import { runPipeline } from "./src/pipeline.mjs";
 import { loadEnv } from "./src/env.mjs";
+import { FUNDING_ORDER, RELAY_ROLES, defaultRoutingConfig, loadRoutingConfig } from "./src/model-routing.mjs";
+import { collectModelInventory } from "./src/model-inventory.mjs";
 
 // 先把本地凭证读进来，再跑任何命令
 loadEnv();
@@ -32,7 +35,8 @@ function has(name) {
   return args.includes(`--${name}`);
 }
 
-main().catch((err) => {
+const invokedFile=process.argv[1]?pathToFileURL(path.resolve(process.argv[1])).href:null;
+if(invokedFile===import.meta.url)main().catch((err) => {
   console.error("AGIS 崩了：", err.message);
   process.exit(1);
 });
@@ -149,6 +153,40 @@ async function doctor() {
   }
   const ok = rows.filter((r) => r.ok).length;
   console.log(`\n可用 ${ok} / ${rows.length}`);
+
+  const cwd=path.resolve(flag("cwd",process.cwd()));
+  let routing;
+  try {
+    routing=loadRoutingConfig(cwd);
+  } catch (error) {
+    console.log(`\nAgent 接力\n\n  配置读取失败：${error.message}（本次按默认配置只读检查）`);
+    routing=defaultRoutingConfig();
+  }
+  const funding=(routing.fundingOrder || FUNDING_ORDER)
+    .map(item=>({credits:"积分",subscription:"订阅",free:"免费",cash_balance:"现金余额",metered:"按量",unknown:"未知"}[item] || item));
+  console.log("\nAgent 接力 · 只读\n");
+  console.log(`  状态：${routing.enabled?"已启用":"已停用"} · 每个角色最多 ${routing.maxHopsPerRole} 次`);
+  console.log(`  积分优先：${funding.join(" → ")}`);
+  let inventory;
+  try {
+    inventory=await collectModelInventory({cwd,config:routing});
+  } catch (error) {
+    console.log(`  Magpie 库存：读取失败 · ${error.message}`);
+  }
+  if (inventory) {
+    const candidates=Array.isArray(inventory.candidates)?inventory.candidates:[];
+    const roleLabels={main:"主控",execute:"执行",verify:"验收",reflect:"复盘"};
+    console.log(`  Magpie 网关：${inventory.gatewayReachable?"可读取":"不可用"} · 候选记录 ${candidates.length} 个`);
+    for (const role of RELAY_ROLES) {
+      const capable=candidates.filter(item=>Array.isArray(item.roleCapabilities)&&item.roleCapabilities.includes(role));
+      const summary=capable.slice(0,5).map(item=>`${item.modelId||item.adapterId||item.candidateId} [${item.funding||"unknown"} / ${item.health||"unknown"}]`).join("、");
+      console.log(`  ${roleLabels[role]}候选：${capable.length}${summary?` · ${summary}`:""}`);
+    }
+    for (const warning of Array.isArray(inventory.warnings)?inventory.warnings:[]) {
+      console.log(`  库存提示：${warning}`);
+    }
+  }
+  console.log("  实际调用：另行由用户在设置中显式触发；本次 doctor 不发起模型调用。");
 }
 
 function help() {
@@ -175,7 +213,7 @@ AGIS v0.2.0 —— 任务契约 + 验收层 + 执行器路由的多 agent 编排
   2. 结果是结构化的，必须带证据；失败必须回答「卡在哪 / 改了什么 / 下次怎么办」。
   3. 验收由独立会话做，不信执行者的自述。
   4. 失败会带着失败上下文改派一次，最多两次尝试。
-  5. auto 模式按额度优先级挑执行器：订阅 > 积分 > 按量。
+  5. Agent 接力只在余额不足后由主机执行，固定积分优先，每个角色最多一次。
 `);
 }
 
@@ -244,11 +282,11 @@ async function planOnly(goalFromArgs) {
 
 // ---------- 报告 ----------
 
-function buildReport({ runCtx, goal, tasks, results, verdicts, cwd }) {
-  // 按原始任务分组：t1 与 t1-r1 是同一条任务线的两次尝试
+export function buildReport({ runCtx, goal, tasks, results, verdicts, cwd }) {
+  // 按原始任务分组：重试和接力都归入同一条任务线。
   const groups = new Map();
   for (const t of tasks) {
-    const base = t.id.replace(/-r\d+$/, "");
+    const base = taskBaseId(t.id);
     if (!groups.has(base)) groups.set(base, []);
     groups.get(base).push(t);
   }
@@ -275,7 +313,7 @@ function buildReport({ runCtx, goal, tasks, results, verdicts, cwd }) {
     const last = attempts[attempts.length - 1];
     const icon = last.status === TASK_STATUS.OK ? "✓" : "✗";
     const tried = attempts.length > 1 ? `（共尝试 ${attempts.length} 次）` : "";
-    lines.push(`## ${icon} ${base} · ${attempts[0].title.replace(/（改派）$/, "")}${tried}`);
+    lines.push(`## ${icon} ${base} · ${attempts[0].title.replace(/（(?:改派|接力)）$/, "")}${tried}`);
     lines.push("");
 
     for (const t of attempts) {

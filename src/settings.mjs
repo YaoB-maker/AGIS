@@ -55,7 +55,25 @@ function redact(text, key) {
 
 export function getSettings(cwd = process.cwd()) {
   const config = configuration(cwd);
-  return { baseUrl: config.baseUrl, model: config.model, hasApiKey: Boolean(config.apiKey) };
+  const profiles = read(cwd, 'settings.json').profiles || [];
+  return {
+    baseUrl: config.baseUrl, model: config.model, hasApiKey: Boolean(config.apiKey),
+    profiles: profiles.map(({ id, baseUrl, model, apiKey }) => ({ id, baseUrl, model, hasApiKey: Boolean(apiKey) })),
+  };
+}
+
+// Keep credentials on the server. Address + model identifies a shortcut;
+// saving the same pair updates its key rather than creating duplicates.
+function rememberProfiles(profiles, ...configs) {
+  let result = [...profiles];
+  for (const config of configs) {
+    // An invalid previous environment must not prevent saving a valid repair.
+    // The new/selected configuration is validated strictly by its caller.
+    let checked;try { checked = validate(config); } catch { continue; }
+    const existing = result.find(p => p.baseUrl === checked.baseUrl && p.model === checked.model);
+    result = [{ id: existing?.id || crypto.randomUUID(), ...checked }, ...result.filter(p => p.id !== existing?.id)];
+  }
+  return result.slice(0, 12);
 }
 
 export function saveSettings(cwd, patch) {
@@ -67,7 +85,19 @@ export function saveSettings(cwd, patch) {
   const checked = validate({ ...configuration(cwd), ...next });
   // Preserve environment fallbacks for fields the user has not explicitly saved.
   for (const key of Object.keys(next)) next[key] = checked[key];
+  next.profiles = rememberProfiles(current.profiles || [], configuration(cwd), checked);
   atomicWrite(cwd, 'settings.json', next);
+  return getSettings(cwd);
+}
+
+export function selectModelProfile(cwd, id) {
+  const current = read(cwd, 'settings.json');
+  const selected = typeof id === 'string' && (current.profiles || []).find(profile => profile.id === id);
+  if (!selected) throw new Error('模型配置不存在，请重新打开模型菜单');
+  const checked = validate(Object.fromEntries(fields.map(key => [key, selected[key]])));
+  atomicWrite(cwd, 'settings.json', {
+    ...checked, profiles: rememberProfiles(current.profiles || [], configuration(cwd), checked),
+  });
   return getSettings(cwd);
 }
 
