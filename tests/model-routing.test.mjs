@@ -32,7 +32,9 @@ function candidate(overrides = {}) {
 }
 
 async function routing() {
-  return import('../src/model-routing.mjs');
+  const api = await import('../src/model-routing.mjs');
+  // Expiry ranking is tested against fixed fixtures, not the wall clock.
+  return {...api, selectModelCandidate: options => api.selectModelCandidate({now:new Date('2026-11-10T00:00:00.000Z'),...options})};
 }
 
 function workspace(t) {

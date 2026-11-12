@@ -20,23 +20,23 @@
   结果: REVIEWED
   证据: docs/reviews/2026-11-12-hermes-dispatch-planning-review.md
 
-- [ ] T-102 核验原生Hermes工具接入能力
+- [x] T-102 核验原生Hermes工具接入能力
   类型: 文档
   依赖: T-101
   文件: tools/hermes-gateway.py, src/native-hermes.mjs, docs/reviews/hermes-dispatch-capabilities.md
   验收: 有本机工具加载/回执/取消证据和明确接入方案，不假定Gateway支持动态工具
   验证: 只读源码和本地配置结构核验，不读出凭证或调用模型
-  结果: 未执行
-  证据: 待生成
+  结果: REVIEWED
+  证据: docs/reviews/hermes-dispatch-capabilities.md
 
-- [ ] T-103 冻结分配协议与能力目录
+- [x] T-103 冻结分配协议与能力目录
   类型: 开发
   依赖: T-102
   文件: src/dispatch-contract.mjs, src/adapters/registry.mjs, tests/dispatch-contract.test.mjs
   验收: HD-01/03/04；范围、父工作归属、依赖、身份、预算和错误码明确
   验证: 非法Agent、伪session、循环依赖、预算与任务契约RED→GREEN
-  结果: 未执行
-  证据: 待生成
+  结果: PASS
+  证据: docs/reviews/2026-11-12-dispatch-contract-validation.md
 
 - [ ] T-104 实现无模型派发与持久回执
   类型: 开发
