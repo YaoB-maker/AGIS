@@ -2,8 +2,8 @@
 
 2026-11-12 · 开发分支 `codex/hermes-dispatch`
 
-[本阶段实施与r5真实验证](docs/handoffs/2026-11-12-hc11-r5.md)已记录Windows执行说明、真实两Agent结果和验收结论归一化修复。Codex写入成功，Claude实际返回pass，AGIS因字段丢失记录failed。修复后731/731离线测试及原始响应离线回放通过；HC-11继续OPEN。
+本轮派发修复已完成开发及离线交付检查。[交付记录](docs/handoffs/2026-11-12-hc11-delivery.md)包含真实旧回执通过完整默认派发链后获得pass、JSON返回、持久化重开和调用链视图的证据。新增模型调用0，沿用此前731/731本地测试结果。
 
-r5实际消耗Codex1次、Claude1次，账本已封存，临时服务已停止。下一步需要新工作与预算，验证修复后的AGIS pass及发起会话成功汇总。用户尚未安排Windows重启。
+HC-11仍缺修复后新的真实成功回执及同一发起Hermes会话成功汇总。这项证据可并入下一项已授权的实际任务，现有hello样例及r5失败账本保留。T-115桌面与OS验收仍待核验。
 
-本机8处源码与测试修改通过四份补丁恢复，详见[交接快照](docs/handoffs/2026-11-12-hc11-r5.md)。先读[规则](AGENTS.md)、[状态](PROJECT_STATE.md)、[任务清单](TODO.md)和[下一阶段计划](docs/superpowers/plans/2026-11-12-hc11-next-steps.md)。
+工作副本8处修改及四份恢复补丁见[r5交接](docs/handoffs/2026-11-12-hc11-r5.md)。恢复先读[规则](AGENTS.md)、[状态](PROJECT_STATE.md)、[任务](TODO.md)、[实施计划](docs/superpowers/plans/2026-11-12-hc11-next-steps.md)。
