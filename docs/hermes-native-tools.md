@@ -47,6 +47,10 @@ proof 包含 sessionId、taskId、sessionKey、workspaceRoot、profile、admissi
 
 真实启用仍需由主机提供明确授权策略。仓库默认 `allowedAdapters=[]` 是安全基线，只有上层显式给出允许的 adapter、路径、预算和验收范围后，`agis_dispatch` 才可能成功。插件目录仍放入**现有 profile** 的 Hermes home/plugins/agis-dispatch，并通过已有 plugins.enabled 机制启用；连接文件只含本机 endpoint 和本次主机签发的短期 toolToken，不提交 Git、不由模型填写，admission 结束后立即删除。
 
+## 执行目录的 Windows 大小写
+
+新派发契约使用文件系统 native 真实路径作为 task.cwd，同时进入提示词和进程启动。身份比较键继续按既有规则匹配，避免将小写比较键直接交给原生执行器。本机Codex对小写拼写拒绝、规范拼写通过，已用无模型对照与725项回归验证；真实HC-11仍待复测。见 [验证报告](reviews/2026-11-12-codex-cwd-validation.md)。旧冻结任务不迁移或重放。
+
 ## 独立验收与 manifest
 
 dispatch 服务在每项任务前后扫描同一工作区，并通过允许路径计算边界。普通执行任务改到路径外即失败；任务结果记录 `manifestHash`、前后 hash、完整性和变化文件。

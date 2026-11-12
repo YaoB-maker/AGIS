@@ -1,20 +1,20 @@
 # AGIS 项目状态卡
 
-- 当前阶段：T-114 r3已按新增授权完成真实测试，结果失败；同一Hermes会话真实派发与失败回传已核验，Codex原生exec被Windows unelevated沙箱拒绝，Claude未启动、HC-11仍OPEN。两个exclude参数虽真实生效仍不足。
+- 当前阶段：T-114原生执行cwd大小写缺陷已定位并局部修复；无模型三策略复现、修正后验证和725项回归通过。未新增真实Agent调用，HC-11仍OPEN。
 - 用户来源：2026-11-12明确Hermes分配任务、AGIS连接已有Agent并派发回传，要求重规划实施计划和任务清单。
 - 项目根目录：当前 AGIS 仓库。
-- 代码基线：9eaca790078ea70cc2fcbefdcf10c3829d87c902；本次仅发布交接文档，两个未提交候选源文件以 docs/handoffs/2026-11-12-codex-sandbox-candidate.patch 保存。
+- 代码基线：23905caa33337c4c4a5971c9679cfe146a6d9f3d；当前四处源/测试修改以两个 docs/handoffs/ 补丁保存，恢复说明见最新交接快照。
 - 开发工作区：C:/Users/Windows/.codex/worktrees/agis-hermes-dispatch/AGIS（Codex管理）；开发分支codex/hermes-dispatch；原快照分支保留。
 - 规则：AGENTS.md；SHA256 BB77ABF4D69C6AAF112E273C7A1FA9BFA6B834D148373E0AC545AA31CFEEC0EA；本次新增用户授权的 GitHub 交接检查点规则，旧运行快照不追改。
 - 需求基线：[架构修订v0.2](docs/superpowers/specs/2026-11-12-hermes-dispatch-design.md)优先；[原需求](docs/AGIS-开发需求文档-2026-11-11.md)未调整FR保留；[复审报告](docs/reviews/AGIS-项目复审与开发建议-2026-11-11.md)。
 - 实施计划：[Hermes主控/AGIS分发](docs/superpowers/plans/2026-11-12-hermes-dispatch.md)；旧可靠交付顺序已替代。
-- 当前任务：T-114阻塞于原生Codex受限沙箱策略兼容性；r3新契约已封存为failed，旧账本未改。仅实际启动Codex 1次，无重试、换人或追加调用。
+- 当前任务：T-114局部执行路径修复离线完成，等待新的明确真实调用预算后复测原会话两Agent闭环；原r3失败及旧账本保持。
 - 技术栈：Node.js ESM、Python Hermes bridge、WebView2；不增加运行时依赖。
 - 如何运行：node agis.mjs web --no-open；启动服务和真实模型验证不属于当前基线检查。
-- 如何测试：上轮Node v24.19.0完整724/724、定向23/23为离线证据。本轮8个冻结关键源文件未变，未重复产品套件；真实r3失败、原Gateway receipt终态和原生CLI tool输出已有证据。
-- 最近完成：r3一次dispatch、两次wait、原会话明确失败汇总；原生rollout直接证实exclude参数均true但exec创建进程拒绝。前后manifest不变、工作区为空。测试服务5201已停止，Codex直接进程退出，短期连接撤销；进程树整体未声称确认。见docs/reviews/2026-11-12-hc11-real-r3-validation.md。
-- 下一步：仅做无模型诊断，逐项对齐真实permission_profile与先前command/exec探针，定位原生受限沙箱兼容性；不放宽权限、不改profile、不追加真实重试。新实测须另行明确新工作。
-- 待核验：具体哪些完整根规则触发原生exec拒绝、可保留现有权限的修复方案；Claude独立验收、成果采用、WebView2和OS恢复均未完成。
+- 如何测试：本轮Node v24.19.0完整725/725通过，0失败/取消/跳过，92.810秒；定向55/55通过。实际CLI三策略无模型请求经prepareDispatch取得修正cwd后均退出0；未重跑真实模型或桌面/OS。
+- 最近完成：固定实际binary、同一物理目录和命令，lowercase→canonical→lowercase三策略对照一致；仅新契约root改用native真实路径。独立代码审查无阻断，见docs/reviews/2026-11-12-codex-cwd-validation.md。
+- 下一步：取得新的明确调用授权后，以新工作完成Hermes→Codex执行→Claude独立验收→原会话汇总；旧授权/账本不复用，不迁移旧cwd或改原验收。
+- 待核验：路径修复后的真实原生模型工具执行、Claude独立验收和HC-11；成果采用、WebView2和OS恢复仍未完成。
 - 历史授权记录：用户要求先推送计划再开始工作；用户授权每阶段测试复核通过后自动提交推送、汇报并连续开发。用户回复“可以”，在当前上下文中确认真实执行Agent使用`codex`；本轮按2次Agent调用上限、最小临时工作区、`claude`独立验收和明确写入范围执行。
 - 历史插件授权：用户明确同意把已审查插件安装到现有Hermes profile。该授权只覆盖插件文件、启用项和插件刷新，不覆盖付费模型调用。
 - 本轮新增授权：本聊天用户明确批准r3：Codex执行1次、Claude验收1次，各最多180000ms，仅hello.txt；已按一次派发执行，Codex失败、Claude依赖阻断。该授权不被扩展为再次调用、修改原生配置或提升权限。

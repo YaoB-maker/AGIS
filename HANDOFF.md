@@ -2,12 +2,12 @@
 
 更新：2026-11-12（Asia/Shanghai）。当前开发分支：`codex/hermes-dispatch`。
 
-接续工作请先读本文件，再按顺序读 [项目规则](AGENTS.md)、[项目状态](PROJECT_STATE.md)、[唯一任务清单](TODO.md) 和 [本次交接快照](docs/handoffs/2026-11-12-hc11-r3.md)。历史开发事实见 [DEVLOG.md](DEVLOG.md)。本入口不维护第二套可勾选任务状态。
+接续按顺序读 [项目规则](AGENTS.md)、[项目状态](PROJECT_STATE.md)、[唯一任务清单](TODO.md)、[本次交接快照](docs/handoffs/2026-11-12-codex-cwd-fix.md)。历史开发事实见 [DEVLOG](DEVLOG.md)。本入口不维护第二套任务状态。
 
-当前停在 T-114：真实 Hermes 已完成一次派发与失败回传；Codex 原生 Windows 受限沙箱拒绝启动命令，`hello.txt` 未生成，Claude 未启动，HC-11 仍 OPEN。T-115 依赖它，尚未完成。
+最新进展：已定位 AGIS 下写执行 cwd 导致本机 Codex 原生受限沙箱拒绝启动的问题，新执行契约使用文件系统真实大小写。Windows 回归 RED→GREEN；定向 55/55、完整 725/725 通过；修正后实际 CLI 三种无模型策略请求全部通过。身份比较、权限、profile 和旧失败记录保持。
 
-代码基线为 `9eaca790078ea70cc2fcbefdcf10c3829d87c902`。本机已有两处未提交候选修改；本次只发布交接文档，并用 [候选补丁](docs/handoffs/2026-11-12-codex-sandbox-candidate.patch) 保存源码与测试差异。该补丁已经实测为不足以解决故障。新克隆接手时按快照说明恢复，本机不要重复应用。
+HC-11 仍 OPEN：本轮没有再调用真实模型，Claude 独立验收尚未运行。下一步须明确新的真实调用预算后完成 Hermes→Codex→Claude 原会话闭环。T-115 尚未完成。
 
-下一步是无模型对齐真实 `permission_profile` 与探针，定位沙箱兼容性。r3 授权已执行并封存，没有新的真实调用授权。此前提出的“先稳定单项目交付、连续 5 次真实任务后再扩大范围”仍是建议，不能据此启动新功能。
+代码基线 `23905caa33337c4c4a5971c9679cfe146a6d9f3d`。当前四处源/测试修改用两个补丁完整保存，见快照恢复说明；本机已应用，不要重复。不要从旧聊天目录的旧 TODO 重做任务。
 
-GitHub 交接地址：[当前分支的本文件](https://github.com/YaoB-maker/AGIS/blob/codex/hermes-dispatch/HANDOFF.md)。以提交历史确定最新检查点，不能把旧快照目录当作最新开发工作区。
+GitHub 稳定入口：[当前分支交接](https://github.com/YaoB-maker/AGIS/blob/codex/hermes-dispatch/HANDOFF.md)。

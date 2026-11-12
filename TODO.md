@@ -131,13 +131,13 @@
 - [!] T-114 原Hermes会话真实分配与回传验收
   类型: 验收
   依赖: T-113
-  文件: src/native-authorization-policy.mjs, src/native-dispatch-runtime.mjs, src/dispatch.mjs, src/contract.mjs, src/call-chain.mjs, docs/reviews/, .agis/本轮真实闭环证据
+  文件: src/native-authorization-policy.mjs, src/native-dispatch-runtime.mjs, src/dispatch.mjs, src/dispatch-contract.mjs, tests/dispatch-contract.test.mjs, src/contract.mjs, src/call-chain.mjs, docs/reviews/, .agis/本轮真实闭环证据
   验收: HC-11；已有Hermes→已有执行Agent→独立验收Agent→原会话汇总
   验证: 经授权真实工具call/result、原生进程、成果和采用后核验
-  结果: 部分完成（r3真实测试失败回传已核验；两个exclude参数不足以修复原生工具沙箱拒绝，HC-11仍OPEN）
-  证据: docs/reviews/2026-11-12-native-dispatch-host-validation.md, docs/reviews/2026-11-12-native-authorization-verification.md, docs/reviews/2026-11-12-hc11-continuation-validation.md, docs/reviews/2026-11-12-hc11-real-r3-validation.md
+  结果: 部分完成（cwd大小写缺陷已局部修复，55项定向/725项完整回归和实际CLI无模型验证通过；HC-11真实复测未执行）
+  证据: docs/reviews/2026-11-12-native-dispatch-host-validation.md, docs/reviews/2026-11-12-native-authorization-verification.md, docs/reviews/2026-11-12-hc11-continuation-validation.md, docs/reviews/2026-11-12-hc11-real-r3-validation.md, docs/reviews/2026-11-12-codex-cwd-validation.md
   进展: `agis-dispatch`已安装并启用；生产启动入口已创建dispatch service、host binding和逐次Gateway authority校验，admission连接文件按父工作生命周期签发/撤销。显式授权文件schema/fingerprint、任务前后manifest、只读验收提示词、verdict解析、验收改文件拒绝、最终成果漂移失效和调用链manifest已接线；定向72/72、最终完整回归723/723通过
-  阻塞: 用户已明确授权并执行r3；Codex实际1次、Claude因dependency_failed未启动。原生rollout证实两个exclude均true，exec_command仍被unelevated沙箱拒绝split writable root sets；未生成hello.txt。新账本2项预留保留且未重试，须先离线对齐完整permission_profile定位兼容性；不能追加调用或放宽权限冒称解决，HC-11保持OPEN
+  阻塞: 原r3真实失败保留；lowercase cwd触发本机原生沙箱拒绝已由规范路径修复并通过无模型验证。尚无修正后的真实Codex执行/Claude验收回执，需要明确新工作与调用预算，HC-11继续OPEN；不重置旧账本或自动追加调用
 
 - [!] T-115 桌面与操作系统恢复稳定性验收
   类型: 验收

@@ -197,3 +197,13 @@
 - 新增根 HANDOFF 入口与日期快照，索引现行规则、状态、TODO、日志及 r3 真实失败证据；T-114/HC-11 继续 OPEN。
 - 本次只发布文档与明确标注不足的候选补丁，不直接暂存两处源文件；新克隆可按补丁恢复，本机已应用且不应重复。代码基线 9eaca790078ea70cc2fcbefdcf10c3829d87c902。
 - 不调用模型、不改原生权限或 profile、不合并默认分支、不部署；发布后核对远端分支提交。
+
+
+## 2026-11-12 — T-114 规范执行cwd修复
+
+- 用户要求继续，从最新交接恢复，先冻结无模型诊断，再为已定位缺陷建立局部修复契约；无新增真实模型调用。
+- actual CLI、同物理目录和同命令，三种策略lowercase全部split-roots拒绝，native真实拼写全部退出0，再次lowercase仍失败。目录stat身份相同，业务工作区保持空。
+- 定位host/bindings比较键下写经普通realpathSync进入task.cwd/prompt。仅dispatch-contract新root改用fs.realpathSync.native；旧owner、bindings、契约和预算不变。
+- Windows真实目录测试先RED，再GREEN；定向55/55、完整725/725通过，92.8099894s。修正prepareDispatch产出cwd经actual CLI三组无模型请求均通过。独立cwd_fix_review只读审查无阻断。
+- HC-11/T-114不打完成钩：原r3保留失败、未重跑真实两Agent；Claude、成果采用、桌面与OS仍待核验。
+- 本次仅交接发布；两个源文件和测试改动作为2026-11-12-codex-cwd-fix.patch保存，连同此前候选参数补丁可恢复本机四个未提交改动。更新HANDOFF/状态/TODO/日志，按用户授权推送开发分支。
