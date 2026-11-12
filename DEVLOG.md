@@ -1,5 +1,12 @@
 # AGIS 开发日志
 
+## 2026-11-13 — HC-11 r2真实pass回执与T-114关闭
+
+- r1在Codex完成测试后因系统Temp权限绕路与clone未fetch的空转耗尽300秒预算，Claude未启动。保留r1失败账本，不重派。
+- 新独立host/授权冻结r2：两任务各450000ms、maxCalls=2；任务说明预写Temp/TMP重定向与禁止git show。Codex在预算内真实运行27/27并只新增r2取证文件，Claude只读核对本轮证据、主机基线及源码后签发pass。
+- 批次`5a54e697-8778-455a-9b00-c3e8c7e25be1`终态succeeded、verificationStatus=pass，evidenceRef SHA256 `e6a28aab9a2b9a00d6b8497f510554aeef0ba0dfa67b59e803da3dcd5d52f3dd`；同一Hermes会话完成派发/等待/查询/成功汇总，调用账本2/2、350078/900000ms。
+- T-114关闭，下一阶段T-115。未记录成果采用；验收者未重跑测试或进行浏览器交互，进程树完整退出及模型/账户身份未独立确认。
+
 ## 2026-11-12 — Codex — T-001
 
 - 用户要求：使用 ai-doc-driven-dev，按现有需求推进开发。

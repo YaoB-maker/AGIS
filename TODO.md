@@ -128,19 +128,20 @@
   结果: PASS
   证据: docs/reviews/2026-11-12-local-acceptance-validation.md
 
-- [!] T-114 原Hermes会话真实分配与回传验收
+- [x] T-114 原Hermes会话真实分配与回传验收
   类型: 验收
   依赖: T-113
   文件: src/native-authorization-policy.mjs, src/native-dispatch-runtime.mjs, src/dispatch.mjs, src/dispatch-contract.mjs, tests/dispatch-contract.test.mjs, src/contract.mjs, src/call-chain.mjs, docs/reviews/, .agis/本轮真实闭环证据
   验收: HC-11；已有Hermes→已有执行Agent→独立验收Agent→原会话汇总
   验证: 经授权真实工具call/result、原生进程、成果和采用后核验
-  结果: 部分完成（r5归一化缺陷已修复并经真实失败终态回执验证落账；2026-11-13派发设置任务Codex实现succeeded、Claude验收verdict=fail——测试执行被权限门控拦截，证据不足如实判fail；HC-11仍OPEN）
-  证据: docs/handoffs/2026-11-13-dispatch-settings.md, docs/reviews/2026-11-12-native-dispatch-host-validation.md, docs/reviews/2026-11-12-native-authorization-verification.md, docs/reviews/2026-11-12-hc11-continuation-validation.md, docs/reviews/2026-11-12-hc11-real-r3-validation.md
-  进展: 真实链路两端到端打通：批次ec0507f7终态failed完整落账，implement succeeded与verify verdict=fail及evidenceRef均保留；失败判定不再被归一化丢弃
-  下一步: 解决验收Agent测试执行权限（命令白名单或主机执行测试取证），再以新冻结授权采集pass回执与同一发起会话成功汇总
-  阻塞: 缺修复后verificationStatus=pass回执；本轮maxCalls=2已按冻结授权用尽，不重派、不扩预算
+  结果: PASS（HC-11；2026-11-13 r2批次真实取得verificationStatus=pass及同一发起Hermes会话成功汇总）
+  证据: docs/handoffs/2026-11-13-hc11-r2.md, docs/handoffs/2026-11-13-dispatch-settings.md, docs/reviews/2026-11-12-native-dispatch-host-validation.md, docs/reviews/2026-11-12-native-authorization-verification.md, docs/reviews/2026-11-12-hc11-continuation-validation.md, docs/reviews/2026-11-12-hc11-real-r3-validation.md
+  进展: Codex真实运行27/27测试并写取证，Claude独立核对r2/主机基线/源码后签发pass；批次5a54e697-8778-455a-9b00-c3e8c7e25be1终态succeeded，调用账本2/2、350078/900000ms
+  限制: 验收者未重跑测试或做浏览器交互；进程树完整退出及模型/账户身份未独立确认；成果采用未记录
+  下一步: 执行T-115；补齐派发设置浏览器端到端，并固化“主机测试取证、验收者独立核对”的设计
+  阻塞: 无（HC-11 pass已取得；r2调用预算已按冻结契约结束）
 
-- [!] T-115 桌面与操作系统恢复稳定性验收
+- [ ] T-115 桌面与操作系统恢复稳定性验收
   类型: 验收
   依赖: T-114
   文件: desktop/, docs/reviews/, .agis/本轮环境证据

@@ -1,6 +1,6 @@
 # AGIS 项目状态卡
 
-- 当前阶段：派发设置真实任务完成一次完整 HC-11 链；Codex 实现成功，Claude 独立验收因测试执行权限门控如实判 fail；真实失败回执完整落账。HC-11 仍 OPEN。
+- 当前阶段：HC-11 已由真实两 Agent 批次取得 `verificationStatus=pass`，T-114 关闭；下一步 T-115 桌面与操作系统恢复稳定性验收。
 - 用户来源：2026-11-12批准两步计划：发布8处修复并实现派发设置、由Hermes派给Codex与Claude。
 - 项目根目录：当前 AGIS 仓库。
 - 代码基线：本轮派发设置后端与UI改动经用户批准提交推送；此前基线674648c（8处修复）。
@@ -8,19 +8,26 @@
 - 规则：AGENTS.md；SHA256 BB77ABF4D69C6AAF112E273C7A1FA9BFA6B834D148373E0AC545AA31CFEEC0EA；本次新增用户授权的 GitHub 交接检查点规则，旧运行快照不追改。
 - 需求基线：[架构修订v0.2](docs/superpowers/specs/2026-11-12-hermes-dispatch-design.md)优先；[原需求](docs/AGIS-开发需求文档-2026-11-11.md)未调整FR保留；[复审报告](docs/reviews/AGIS-项目复审与开发建议-2026-11-11.md)。
 - 实施计划：[下一阶段实施计划](docs/superpowers/plans/2026-11-12-hc11-next-steps.md)覆盖 T-114、T-115 的衔接及改进优先级；[整体计划](docs/superpowers/plans/2026-11-12-hermes-dispatch.md)保留原验收范围。
-- 当前任务：T-114真实pass回执仍缺；派发设置任务验收失败证据已封存，见 docs/handoffs/2026-11-13-dispatch-settings.md。
+- 当前任务：T-115桌面/WebView2、断线与停止、连续真实任务、采用冲突及Windows重启恢复；Windows重启窗口待约定。
 - 技术栈：Node.js ESM、Python Hermes bridge、WebView2；不增加运行时依赖。
 - 如何运行：node agis.mjs web --no-open；启动服务和真实模型验证不属于当前基线检查。
-- 如何测试：开发树完整738/738通过（基线731+新增7）；clone复核27/27。真实链路本轮：implement succeeded、verify verdict=fail。
-- 最近完成：按工作区派发设置存储与GET/PUT API、提交时授权快照、job级授权派发；真实派发批次终态落账。
-- 下一步：解决验收Agent测试执行权限（白名单或主机执行测试取证），以新冻结授权采集pass回执。
-- 待核验：修复后真实AGIS verificationStatus=pass及同一发起Hermes会话成功汇总；UI浏览器端到端、T-115桌面与OS恢复仍待核验。
+- 如何测试：开发树完整738/738通过（基线731+新增7）；真实r2执行27/27、退出码0，Claude独立核对后签发pass。
+- 最近完成：HC-11真实闭环通过；Codex执行测试并产出r2取证，Claude核对r2/主机基线/源码后签发结构化pass，同一Hermes会话完成成功汇总。
+- 下一步：执行T-115桌面与恢复验收；补齐派发设置浏览器端到端，并把主机测试取证固化为验收流程。
+- 待核验：UI浏览器端到端、桌面目录选择、断线刷新、停止/采用冲突、连续真实任务、Windows重启及OS级恢复；成果采用本次未记录。
 - 历史授权记录：用户要求先推送计划再开始工作；用户授权每阶段测试复核通过后自动提交推送、汇报并连续开发；用户回复“可以”确认真实执行Agent使用codex；r5授权已封存。
-- 本轮新增授权：用户确认两步计划，按host冻结授权（codex+claude各1次，maxTaskMs 600000/300000）执行；实际codex 1次、claude 1次，未扩预算。
+- 本轮新增授权：r2按独立host冻结授权（codex+claude各1次，两任务各450000ms，maxCalls=2/maxActiveMs=900000）；实际2次、350078ms，未扩预算或重派。
 - 交接入口：[HANDOFF.md](HANDOFF.md)；用户已授权每次阶段交接提交推送当前开发分支；本轮改动经用户批准提交推送。
 - 最后更新：2026-11-13，Codex。
 
-## 2026-11-13 — 派发设置真实任务：链路通、验收fail封存
+## 2026-11-13 — HC-11真实pass回执，T-114关闭
+
+- 针对r1的预算耗尽根因，在新独立授权与host中预写Temp重定向和“不执行git show”提示；Codex在450000ms任务预算内完成测试，仅新增`evidence/codex-test-run-20261113-r2.md`。
+- Claude只读核对本轮r2证据与主机基线，计数27/27/0/0、退出码0、基线SHA256未变，并静态检查读取保存、工作区隔离、提交时冻结授权、越界路径拒绝和外部策略只读；结构化`verdict=pass`。
+- 批次`5a54e697-8778-455a-9b00-c3e8c7e25be1`终态`succeeded`，`verificationStatus=pass`，`evidenceRef` SHA256 `e6a28aab9a2b9a00d6b8497f510554aeef0ba0dfa67b59e803da3dcd5d52f3dd`。同一Hermes会话真实完成派发、等待、查询和汇总，调用账本2/2、350078/900000ms。
+- T-114关闭。验收者未重跑测试或执行浏览器交互，进程树完整退出及模型/账户身份未独立确认；成果采用尚未记录，留作用户决定。
+
+## 2026-11-13 — 派发设置真实任务：失败回执验证（历史）
 
 - 主机侧新增按工作区派发设置（store/API/提交时快照/job级授权），clone定向22/22、开发树完整738/738通过。
 - 真实派发：Codex实现succeeded（仅4个授权UI文件）；Claude验收verdict=fail——node --test被其权限门控拦截，静态核对无缺陷，按证据不足如实判fail。

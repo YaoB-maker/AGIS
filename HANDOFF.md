@@ -2,6 +2,6 @@
 
 2026-11-13 · 开发分支 codex/hermes-dispatch
 
-“派发设置”真实任务完成一次完整 HC-11 链：Hermes 派 Codex 实现（succeeded，仅授权 4 个 UI 文件）+ Claude 独立验收（verdict=fail）。失败原因是 Claude 侧权限门控拦截 node --test、无独立测试证据；静态核对未发现代码缺陷。真实失败判定完整落账，验证了 r5 归一化修复；HC-11 需要 pass 回执，仍 OPEN。详见[派发设置记录](docs/handoffs/2026-11-13-dispatch-settings.md)。
+HC-11 已取得真实 `pass` 回执。Hermes 在同一发起会话派发 Codex 运行 27 项测试并写入取证，Claude 独立核对执行证据、主机基线与源码范围后签发 `verdict=pass`；AGIS 批次终态 `succeeded`，`verificationStatus=pass`，两个真实调用完整落账。T-114 据此关闭。成果采用仍是用户决定，本次未记录采用操作。详见[HC-11 r2 记录](docs/handoffs/2026-11-13-hc11-r2.md)。
 
-主机侧后端（按工作区派发设置存储、GET/PUT API、提交时冻结授权、job 级授权派发）已实现，开发树完整回归 738/738 通过。本轮改动经用户批准后提交推送开发分支。
+下一阶段进入 T-115：桌面/WebView2、断线与停止、连续真实任务、采用冲突及 Windows 重启恢复。重启窗口需另行约定。派发设置的浏览器端到端验证与“测试由主机执行取证、验收者独立核对”的固化设计列为后续改进。
