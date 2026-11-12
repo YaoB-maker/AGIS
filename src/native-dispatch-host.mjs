@@ -101,8 +101,13 @@ export function createNativeDispatchHost({
   }
 
   function revokeController(jobId){
-    const record=records.get(jobId);if(record){records.delete(jobId);removeOwned(record.token);}
-    bindings.revokeController(jobId);
+    const record=records.get(jobId),errors=[];
+    if(record){
+      records.delete(jobId);
+      try{removeOwned(record.token);}catch(error){errors.push(error);}
+    }
+    try{bindings.revokeController(jobId);}catch(error){errors.push(error);}
+    if(errors.length)throw errors[0];
   }
 
   function close(){

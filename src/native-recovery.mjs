@@ -22,7 +22,16 @@ async function queryNativeExisting(mode,{cwd,job,run=runManaged,invocation=nativ
     const key=workspace?hash(process.platform==='win32'?workspace.toLowerCase():workspace):null;
     const bindingFile=key?path.join(home,'bindings',key+'.json'):path.join(home,'conversation.json');
     const state=read(stateFile),binding=read(bindingFile),saved=state.value;
-    if(typeof saved.session_id!=='string'||!saved.session_id||typeof saved.admission_id!=='string'||!saved.admission_id||binding.value.session_id!==saved.session_id||canonical(binding.value.cwd)!==root||job.nativeSession?.sessionId&&job.nativeSession.sessionId!==saved.session_id)return unknown('native_binding_unavailable');
+    if(typeof saved.session_id!=='string'||!saved.session_id||typeof saved.admission_id!=='string'||!saved.admission_id
+      ||typeof binding.value.session_id!=='string'||binding.value.session_id!==saved.session_id
+      ||typeof binding.value.session_key!=='string'||!binding.value.session_key
+      ||typeof binding.value.profile!=='string'||!binding.value.profile
+      ||canonical(binding.value.cwd)!==root
+      ||job.nativeSession?.sessionId&&job.nativeSession.sessionId!==saved.session_id
+      ||job.nativeSession?.taskId&&job.nativeSession.taskId!==binding.value.session_key
+      ||job.nativeSession?.sessionKey&&job.nativeSession.sessionKey!==binding.value.session_key
+      ||job.nativeSession?.profile&&job.nativeSession.profile!==binding.value.profile
+      ||job.nativeSession?.workspaceRoot&&canonical(job.nativeSession.workspaceRoot)!==root)return unknown('native_binding_unavailable');
     const {python,script}=invocation();
     const result=await run(python,['-I','-X','utf8',script],{cwd,agentCall:false,windowsHide:true,timeoutMs:15000,input:JSON.stringify({mode,state_file:stateFile,binding_file:bindingFile,workspace_path:workspace}),stdio:['pipe','pipe','pipe']});
     if(!result.ok||read(stateFile).hash!==state.hash||read(bindingFile).hash!==binding.hash)return unknown('native_inspection_unconfirmed');
@@ -31,6 +40,9 @@ async function queryNativeExisting(mode,{cwd,job,run=runManaged,invocation=nativ
     if(proof.type!=='inspection'||proof.ok!==true||!['queued','started','terminal'].includes(proof.status)||proof.sessionId!==saved.session_id||proof.admissionId!==saved.admission_id||canonical(proof.workspaceRoot)!==root||typeof proof.gatewayInstanceId!=='string'||!proof.gatewayInstanceId||!Number.isSafeInteger(proof.gatewayEpoch)||proof.gatewayEpoch<0||saved.gateway_instance_id&&saved.gateway_instance_id!==proof.gatewayInstanceId||saved.authority_epoch!==undefined&&saved.authority_epoch!==proof.gatewayEpoch||saved.execution_generation!==undefined&&saved.execution_generation!==proof.executionGeneration)return unknown('native_authority_mismatch');
     if(proof.status==='terminal'&&(typeof proof.outcome!=='string'||!proof.outcome))return unknown('missing_native_outcome');
     if(proof.status==='started'&&(!Number.isSafeInteger(proof.executionGeneration)||proof.executionGeneration<0))return unknown('missing_execution_generation');
-    return {...proof,source:'native_gateway_inspection',controllerWorkId:job.id,stateHash:state.hash,bindingHash:binding.hash};
+    return {
+      ...proof,taskId:binding.value.session_key,sessionKey:binding.value.session_key,profile:binding.value.profile,
+      source:'native_gateway_inspection',controllerWorkId:job.id,stateHash:state.hash,bindingHash:binding.hash,
+    };
   }catch{return unknown('native_inspection_unavailable');}
 }

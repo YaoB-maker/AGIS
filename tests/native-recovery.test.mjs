@@ -12,7 +12,7 @@ function fixture(t){
   const home=path.join(cwd,'.agis','native-hermes'),stateFile=path.join(home,crypto.createHash('sha256').update(job.requestId).digest('hex')+'.json');
   fs.mkdirSync(path.join(home,'bindings'),{recursive:true});
   const key=crypto.createHash('sha256').update(process.platform==='win32'?cwd.toLowerCase():cwd).digest('hex'),bindingFile=path.join(home,'bindings',key+'.json');
-  fs.writeFileSync(stateFile,JSON.stringify({session_id:'native1',admission_id:'admit1',gateway_instance_id:'gateway1',authority_epoch:1,execution_generation:1}));fs.writeFileSync(bindingFile,JSON.stringify({session_id:'native1',cwd}));
+  fs.writeFileSync(stateFile,JSON.stringify({session_id:'native1',admission_id:'admit1',gateway_instance_id:'gateway1',authority_epoch:1,execution_generation:1}));fs.writeFileSync(bindingFile,JSON.stringify({session_id:'native1',session_key:'gui:native1',profile:'default',cwd}));
   const proof={type:'inspection',ok:true,status:'terminal',outcome:'completed',sessionId:'native1',admissionId:'admit1',workspaceRoot:cwd,gatewayInstanceId:'gateway1',gatewayEpoch:1,executionGeneration:1};
   return {cwd,job,stateFile,bindingFile,proof};
 }
@@ -20,6 +20,7 @@ test('recovery inspection passes only immutable host file references and validat
   const f=fixture(t);let calls=0;
   const proof=await inspectNativeExecution({cwd:f.cwd,job:f.job,invocation:()=>({python:'fixture-python',script:'fixture.py'}),run:async(bin,args,options)=>{calls++;assert.equal(bin,'fixture-python');assert.equal(options.agentCall,false);const request=JSON.parse(options.input);assert.equal(request.mode,'inspect');assert.equal(request.state_file,f.stateFile);assert.equal(request.binding_file,f.bindingFile);assert.ok(!('message' in request));return {ok:true,text:JSON.stringify(f.proof)};}});
   assert.equal(calls,1);assert.equal(proof.source,'native_gateway_inspection');assert.equal(proof.status,'terminal');assert.equal(proof.controllerWorkId,'job1');
+  assert.equal(proof.taskId,'gui:native1');assert.equal(proof.sessionKey,'gui:native1');assert.equal(proof.profile,'default');
 });
 test('changed cwd, session, admission or Gateway instance cannot release an unknown execution',async t=>{
   const f=fixture(t);

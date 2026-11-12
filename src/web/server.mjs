@@ -30,6 +30,7 @@ import {createDispatchApi} from './dispatch-api.mjs';
 import {redactDiagnostics} from '../diagnostics.mjs';
 import {buildCallChainView} from '../call-chain.mjs';
 import {workspaceCapabilities} from './capabilities.mjs';
+import {createNativeDispatchRuntime} from '../native-dispatch-runtime.mjs';
 
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -83,10 +84,13 @@ export function startServer({ port = 5180, host = "127.0.0.1", cwd = process.cwd
   let jobs;
   let discovery;
   let projects,projectsError;
+  let dispatchRuntime;
   let restoring = false;
   const nativeHermes=createAgent===createChat && mainAgentInfo().id==='hermes';
+  const nativeDispatchEnabled=nativeHermes||dispatchOptions.enabled===true;
   const startupInstance=crypto.randomUUID();
-  const dispatchService=dispatchOptions.service;
+  let dispatchService=dispatchOptions.service;
+  let nativeBindings=dispatchOptions.nativeBindings;
   const callChainCache=new Map();
   const callChainFor=job=>{
     let batches=[];
@@ -133,7 +137,7 @@ export function startServer({ port = 5180, host = "127.0.0.1", cwd = process.cwd
   const chat = {accept:(message,options={})=>submit({message,requestId:options.requestId||crypto.randomUUID(),attachments:options.attachments||[]}),handle: async (message,emit,options={}) => {const job=options.job||chat.accept(message,options);let after=0;while(true){for(const event of jobs.events(job.id,after)){emit(event);after=event.eventId;}if(job.finishedAt)break;await new Promise(r=>setTimeout(r,100));}}};
 
   const trust=createRequestTrust({host,getPort:()=>server.address()?.port});
-  const dispatchApi=createDispatchApi(dispatchOptions);
+  let dispatchApi=createDispatchApi(dispatchOptions);
   const server = http.createServer(async (req, res) => {
     try {
       res.setHeader('X-Content-Type-Options','nosniff');
@@ -311,15 +315,50 @@ export function startServer({ port = 5180, host = "127.0.0.1", cwd = process.cwd
     }
   });
 
+  let cleanupPromise=Promise.resolve();
+  let cleanupError=null;
+  let closePromise=null;
   return new Promise((resolve, reject) => {
     server.on("error", reject);
-    server.on("close",()=>{try{discovery?.close();jobs?.close().catch(()=>{});projects?.close().catch(()=>{});}catch{}});
+    server.on("close",()=>{
+      try{discovery?.close();}catch{}
+      cleanupPromise=(async()=>{
+        for(const action of [()=>jobs?.close(),()=>dispatchRuntime?.close(),()=>projects?.close()]){
+          try{await action();}catch(error){cleanupError||=error;}
+        }
+      })();
+    });
     server.listen(port, host, () => {try{
       const budgetedAgent=options=>{const agent=createAgent(options);return {...agent,handle:(...args)=>{if(projectsError)throw new Error('项目状态无法核验，写任务已暂停');return projects?withAgentBudget({invoke:projects.invokeLegacy},()=>agent.handle(...args)):agent.handle(...args);}};};
-      jobs=createJobManager({cwd,createAgent:budgetedAgent,...(nativeHermes?{budgetMs:null}:{})});
+      if(nativeDispatchEnabled){
+        dispatchRuntime=createNativeDispatchRuntime({
+          cwd,startupInstance,endpoint:`http://127.0.0.1:${server.address().port}`,
+          getJob:id=>jobs.get(id),getNativeContext:id=>jobs.nativeContext?.(id),options:dispatchOptions,
+        });
+        dispatchService=dispatchRuntime.service;
+        nativeBindings=dispatchRuntime.bindings;
+        dispatchApi=createDispatchApi({...dispatchOptions,service:dispatchService,nativeBindings});
+      }
+      jobs=createJobManager({
+        cwd,createAgent:budgetedAgent,nativeDispatchHost:dispatchRuntime?.host||null,
+        ...(nativeDispatchEnabled?{budgetMs:null}:{}),
+      });
       try{projects=createProjectManager({cwd,legacyBusy:()=>Boolean(jobs.isBusy?.()||jobs.active?.()||restoring),...projectOptions});}catch(error){projectsError=error;}
       discovery=createDiscovery({cwd,listJobs:()=>jobs.list(),getJob:id=>jobs.get(id),submitJob:submit,isBusy:()=>restoring||(jobs.isBusy?jobs.isBusy():Boolean(jobs.active()||jobs.backgroundBusy?.()))});
-      discovery.start();resolve({server,port:server.address().port,host,chat,projects});
+      discovery.start();
+      const close=async()=>{
+        if(closePromise)return closePromise;
+        closePromise=(async()=>{
+          if(server.listening){
+            server.closeAllConnections?.();
+            await new Promise((yes,no)=>server.close(error=>error&&error.code!=='ERR_SERVER_NOT_RUNNING'?no(error):yes()));
+          }
+          await cleanupPromise;
+          if(cleanupError)throw cleanupError;
+        })();
+        return closePromise;
+      };
+      resolve({server,port:server.address().port,host,chat,projects,dispatch:dispatchRuntime,close});
     }catch(error){server.close();reject(error);}});
   });
 }

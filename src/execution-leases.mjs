@@ -7,6 +7,9 @@ import {ensureRecoveryBackup} from './recovery-backup.mjs';
 const registries=new Map(),terminal=new Set(['completed','stopped']);
 const copy=value=>structuredClone(value);
 const validId=value=>typeof value==='string'&&value.length>0&&value.length<=300&&!/[\x00-\x1f]/.test(value)&&!Object.hasOwn(Object.prototype,value);
+const sameWorkspace=(left,right)=>process.platform==='win32'
+  ?String(left).toLowerCase()===String(right).toLowerCase()
+  :left===right;
 
 // One owner per host, reference-counted across jobs/projects/dispatch in this process.
 // Handles are host-only object identities, not bearer fields supplied by the model.
@@ -75,7 +78,7 @@ function createRegistry(cwd){
       const record=state.parents[workId];
       if(!record||terminal.has(record.status))return null;
       if(record.status==='execution_unknown')throw dispatchError('execution_unknown','Parent execution must be reconciled');
-      if(fs.realpathSync(workspaceRoot)!==record.workspaceRoot)throw dispatchError('context_mismatch','Parent workspace does not match the bound context');
+      if(!sameWorkspace(fs.realpathSync(workspaceRoot),record.workspaceRoot))throw dispatchError('context_mismatch','Parent workspace does not match the bound context');
       return parents.get(workId)||null;
     },
     bindWorkspace(handle,workspaceRoot){

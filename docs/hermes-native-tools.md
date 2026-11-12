@@ -1,6 +1,6 @@
 # Hermes 原生 AGIS 工具接入
 
-T-108，2026-11-12。仓库包含原生插件、主机绑定工厂及本地协议实现。2026-11-12 已把 `agis-dispatch` 安装并启用到现有默认 Hermes profile；插件管理器确认注册 5 个工具，刷新 Gateway 后新建会话的 `enabled_toolsets` 包含 `agis`。当前尚未接入生产 dispatch service、真实 authority resolver 或 admission 专用 `connection.json`，因此真实工具调用仍会明确失败，不能把“工具已加载”表述为“AGIS 已完成真实派发验收”。
+T-108 至 T-114，2026-11-12。仓库包含原生插件、生产 dispatch runtime、主机 binding、逐次 authority verifier 及本地协议实现。`agis-dispatch` 已安装并启用到现有默认 Hermes profile；插件管理器确认注册 5 个工具，刷新 Gateway 后新建会话的 `enabled_toolsets` 包含 `agis`。生产启动入口已把 dispatch service、bindings、host 与真实监听端口接起来，admission 专用 `connection.json` 只在父工作打开期间存在。默认授权仍将 `allowedAdapters` 固定为空，因此未经明确授权策略时派发会失败关闭；工具加载、测试接线和 no-model 探测都不等于 HC-11 真实闭环。
 
 ## 用户怎样调用
 
@@ -17,7 +17,7 @@ Hermes 会根据自然语言选择工具，用户不需要填写 session、admis
 
 对应工具调用顺序是 `agis_capabilities → agis_dispatch → agis_wait/agis_status`；用户取消时调用 `agis_cancel`。模型不传身份或授权字段，主机从当前 Hermes 会话和已冻结 admission 绑定中补齐并校验。
 
-截至当前安装阶段，新会话已经能看到这些工具，但 `connection.json` 尚未签发，AGIS 生产启动入口也还没有接入 dispatch service 与 authority resolver。因此现在直接请求 `agis_capabilities` 会返回 `context_unbound`，正式启动入口的 `/api/native-tools` 仍返回 `dispatch_unavailable`。要完成真实调用，仍需 T-114 的主机绑定接线、真实模型预算、测试目录、执行与验收 Agent 身份和一次经授权的真实回合。
+新会话能看到这些工具，正式启动入口也会创建 dispatch runtime。没有父 admission 时 `connection.json` 不存在，插件会返回 `context_unbound`；父工作开始后主机先签发短期连接，再等待真实 Gateway admission 回执。默认 `nativeAuthorizationForJob` 不授权任何 adapter，所以 `agis_capabilities` 会反映空授权范围，`agis_dispatch` 会失败关闭。要完成真实派发，仍需明确 adapter、测试目录、模型预算、执行与验收 Agent 身份，并完成一次经授权的原始 Hermes 回合。
 
 ## 调用链
 
@@ -37,17 +37,19 @@ proof 包含 sessionId、taskId、sessionKey、workspaceRoot、profile、admissi
 
 ## 真实启用前提与生效限制
 
-当前没有把上述 factory 接到生产 Gateway receipt，也没有创建真实 binding 或写入凭据文件。后续 T-110 核对持久目录/session/admission及重启恢复，T-114 在明确预算与启用范围后做真实闭环。不得用这里的字段示例猜测真实 authority 并开启服务。
+生产 `startServer` 已使用上述 factory：原生 job 回调冻结 session source，父租约和 AbortSignal 保持主机对象身份；`prepare` 只预置 pending context，真实 admission 回执通过 `provision` 生效。authority verifier 每次请求都重新 inspect 原 Gateway，比较 job、会话、task/session key、目录、profile、instance、epoch 和 generation，不接受模型自报或旧缓存。job 成功、失败、中断、取消、停止及服务关闭都会撤销 binding 和自有连接文件。
 
-真实启用时，先将经审查的插件目录放入**现有 profile** 的 Hermes home/plugins/agis-dispatch，按 Hermes 已有 plugins.enabled 机制启用独立插件。主机将该 admission 专用的连接信息放入插件目录的 connection.json，或让既有 Gateway 进程读取由主机设置的 AGIS_TOOL_CONNECTION 文件路径。配置只含本机 endpoint 和本次主机签发的 toolToken；文件按凭据管理，不提交 Git，不由模型填写。仓库已忽略插件 connection.json。
+当前没有真实模型调用、真实执行 Agent 或独立验收 Agent 证据，因此 HC-11 仍 OPEN。不得把 no-model Gateway 探测、连接文件签发测试或 fake executor 集成测试表述为真实闭环。
+
+真实启用仍需由主机提供明确授权策略。仓库默认 `allowedAdapters=[]` 是安全基线，只有上层显式给出允许的 adapter、路径、预算和验收范围后，`agis_dispatch` 才可能成功。插件目录仍放入**现有 profile** 的 Hermes home/plugins/agis-dispatch，并通过已有 plugins.enabled 机制启用；连接文件只含本机 endpoint 和本次主机签发的短期 toolToken，不提交 Git、不由模型填写，admission 结束后立即删除。
 
 Hermes 源码标注 tools/prompt 在 next session 生效。reload-plugins 的激活摘要不能证明既有会话已获得工具；必须检查目标原会话实际工具表。当前未验证热加载，不暗建替代会话或覆盖模型、profile、权限以冒称接通。已有会话是否能连续使用新增工具，是实际启用的待验证条件。
 
 ## 本地验证
 
-`node --test tests/native-tool-bindings.test.mjs tests/hermes-plugin.test.mjs tests/dispatch-http.test.mjs` 运行主机绑定和真实 Python 客户端到本机 HTTP 的协议测试。Python fixture 的 Hermes context/Gateway authority/worker 为明确的测试替身，不调用模型。另可运行 `python -B -I tests/hermes-plugin-fixture.py` 检查六项插件行为。
+`node --test tests/native-tool-bindings.test.mjs tests/hermes-plugin.test.mjs tests/dispatch-http.test.mjs tests/native-dispatch-host.test.mjs tests/jobs-native-dispatch.test.mjs tests/native-authority.test.mjs tests/server-native-dispatch.test.mjs` 运行主机绑定、生产 jobs/server 接线、逐次 authority 校验和真实 Python 客户端到本机 HTTP 的协议测试。Python fixture、Gateway authority 和 worker 是明确测试替身，不调用模型。另可运行 `python -B -I tests/hermes-plugin-fixture.py` 检查六项插件行为。
 
-完整回归与阶段审查记录见 `docs/reviews/2026-11-12-native-tools-validation.md`。文件取证和 HTTP 来源校验不等于操作系统隔离，不能限制 Hermes 在该工具之外的既有工具行为。
+完整回归与阶段审查记录见 `docs/reviews/2026-11-12-native-tools-validation.md` 和 `docs/reviews/2026-11-12-native-dispatch-host-validation.md`。文件取证和 HTTP 来源校验不等于操作系统隔离，不能限制 Hermes 在该工具之外的既有工具行为。
 
 ## T-109 结果读取
 

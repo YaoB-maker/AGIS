@@ -1,6 +1,6 @@
 # AGIS 项目状态卡
 
-- 当前阶段：T-113本地闭环完成；`agis-dispatch`已安装到现有默认Hermes profile并经新会话工具集加载验证；T-114真实契约连接、模型调用与HC-11仍未完成。
+- 当前阶段：T-113本地闭环完成；`agis-dispatch`已安装到现有默认Hermes profile；T-114生产dispatch service/authority resolver和admission连接生命周期已接线并通过本地回归及no-model真机Gateway探测；真实模型、执行Agent、独立验收Agent与HC-11仍未完成。
 - 用户来源：2026-11-12明确Hermes分配任务、AGIS连接已有Agent并派发回传，要求重规划实施计划和任务清单。
 - 项目根目录：当前 AGIS 仓库。
 - 基线提交：cba89e3c503c534aa7574b9a43311ba02242819d。
@@ -8,13 +8,13 @@
 - 规则：AGENTS.md；SHA256 37AD45603C473C9BC2F9B89967079F72C8CF9633B72CC8D7EC105FB0F761038A。
 - 需求基线：[架构修订v0.2](docs/superpowers/specs/2026-11-12-hermes-dispatch-design.md)优先；[原需求](docs/AGIS-开发需求文档-2026-11-11.md)未调整FR保留；[复审报告](docs/reviews/AGIS-项目复审与开发建议-2026-11-11.md)。
 - 实施计划：[Hermes主控/AGIS分发](docs/superpowers/plans/2026-11-12-hermes-dispatch.md)；旧可靠交付顺序已替代。
-- 当前任务：T-102至T-113已完成开发与本地验收；T-114处于环境安装已验证、生产binding未接线状态，根目录TODO是唯一开发状态源，旧编号不用于新实现。
+- 当前任务：T-102至T-113已完成开发与本地验收；T-114处于生产接线已验证、真实闭环未执行状态，根目录TODO是唯一开发状态源，旧编号不用于新实现。
 - 技术栈：Node.js ESM、Python Hermes bridge、WebView2；不增加运行时依赖。
 - 如何运行：node agis.mjs web --no-open；启动服务和真实模型验证不属于当前基线检查。
-- 如何测试：Node 20.19.5完整705/705通过、0失败/取消/跳过，111.553秒；Python协议11/11、15/15通过；T-113定向综合回归57/57通过，最终容量/状态定向40/40通过。
-- 最近完成：T-113完成100次合成故障、无模型HTTP容量性能、真实Chrome事件到下一帧、迁移失败与人工回退策略、Node最低版本和多轮独立代码复审。调用链只物化最近100批且全历史参与状态聚合；旧显式pass/adopted、缺失adoption、unknown/incomplete/未识别状态均不能误升为已采用。缓存命中前执行persistence/service关闭门禁。Node 20.19.5完整通过，20.3/20.4/20.11均未通过当前测试基线，因此engines收紧为>=20.19.5。随后把已审查插件安装到现有Hermes profile并启用；插件管理器发现`agis-dispatch` enabled、5个工具已注册，Gateway刷新后新会话`enabled_toolsets`含`agis`。旧会话不保证热继承。
-- 下一步：T-114接线生产dispatch service/authority resolver和admission专用connection.json；再经明确模型预算、执行/验收身份和测试目录授权，在Hermes原会话完成真实执行与独立验收Agent闭环。
-- 待核验：真实`agis_*` tool call/result、生产authority resolver、connection.json生命周期、Agent原生身份/取消能力；真实模型预算、目录及OS重启窗口另列。
+- 如何测试：Node 20.19.5完整715/715通过、0失败/取消/跳过，70.230秒；T-114原生/分发定向回归87/87通过；T-113 Python协议11/11、15/15和容量/状态定向回归继续通过。
+- 最近完成：T-114把生产dispatch runtime接到真实`startServer`监听端口，贯通原生session冻结、admission handshake、binding provisioning、逐次Gateway authority复核和终态撤销。修复Windows路径大小写、父租约/AbortSignal克隆身份及连接文件删除失败时的撤销顺序。no-model真机Gateway探测确认instance `7d317a59df324a02aeb3db0cb0c0d8f0`、profile `default`、`agis` toolset已加载、`yolo=false`、未覆盖模型/工具且未提交prompt。
+- 下一步：经明确模型预算、执行/验收身份、测试目录和adapter授权，在Hermes原会话完成一次真实执行与独立验收Agent闭环，签发并核验HC-11证据。
+- 待核验：真实`agis_*` tool call/result、真实执行/验收Agent、成果采用和原会话回传；OS恢复窗口另列T-115。
 - 最新授权：用户要求先推送计划再开始工作；计划已推送22339dd。用户新增授权：每阶段测试复核通过后自动提交推送、汇报并连续开发；不据此扩大真实模型预算或修改Hermes配置。
 - 本次新增授权：用户明确同意把已审查插件安装到现有Hermes profile。该授权只覆盖插件文件、启用项和插件刷新，不覆盖付费模型调用。
 - 最后更新：2026-11-12，Codex。
@@ -66,3 +66,10 @@
 - 审查发现页面在身份响应前存在短暂写入口，新增失败回归后将初始状态改为未核验，成功校验后才开放发送。受影响浏览器夹具改为显式模拟已核验身份。
 - 定向UI 19/19，Chat Workspace 12/12、Uploads UI 10/10、Discovery HTTP 3/3；最终npm test 694/694通过，0失败/取消/跳过，100.006秒。
 - 未调用真实模型、未启用Hermes工具、未做完整交互式WebView2或Windows重启；真实两Agent闭环留T-114，故障/容量/兼容矩阵留T-113。
+
+## 2026-11-12 — T-114生产接线完成，真实闭环仍OPEN
+
+- 生产服务在真实监听端口创建dispatch service、bindings和host；父job冻结完整Hermes source，admission回执后provision，每个工具请求逐次inspect当前Gateway authority，终态撤销连接。
+- 修复Windows路径大小写、clone丢失父租约/AbortSignal身份和撤销顺序问题；connection.json只在真实admission打开期间存在，当前没有残留文件。
+- 原生/分发定向87/87、完整715/715通过，70.230秒；no-model真机Gateway探测通过且未提交prompt。默认`allowedAdapters=[]`继续失败关闭。
+- 没有真实模型、执行Agent或独立验收Agent调用，HC-11为OPEN、T-114保持`[!]`。证据docs/reviews/2026-11-12-native-dispatch-host-validation.md。

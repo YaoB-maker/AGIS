@@ -134,10 +134,10 @@
   文件: docs/reviews/, .agis/本轮真实闭环证据
   验收: HC-11；已有Hermes→已有执行Agent→独立验收Agent→原会话汇总
   验证: 经授权真实工具call/result、原生进程、成果和采用后核验
-  结果: 未执行
-  证据: docs/reviews/2026-11-12-agis-plugin-install-validation.md
-  进展: `agis-dispatch`已安装并启用到现有默认Hermes profile；插件管理器确认5个工具注册，Gateway刷新后新建会话包含`agis` toolset
-  阻塞: 生产dispatch service/authority resolver和admission专用connection.json尚未接线；真实模型预算、执行/验收身份和测试目录仍待明确。工具已加载不等于真实派发或HC-11已验收
+  结果: 部分完成（生产接线通过，真实闭环未执行）
+  证据: docs/reviews/2026-11-12-native-dispatch-host-validation.md
+  进展: `agis-dispatch`已安装并启用；生产启动入口已创建dispatch service、host binding和逐次Gateway authority校验，admission连接文件按父工作生命周期签发/撤销。原生/分发定向回归87/87、完整回归715/715和no-model真机Gateway探测通过
+  阻塞: 尚未用真实模型、真实执行Agent和独立验收Agent完成HC-11；默认授权`allowedAdapters=[]`失败关闭，真实派发还需明确测试目录、模型预算、执行/验收身份及授权策略
 
 - [!] T-115 桌面与操作系统恢复稳定性验收
   类型: 验收

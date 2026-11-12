@@ -17,7 +17,11 @@ function authority(value){
 }
 function pendingContext(value){
   if(!value||typeof value!=='object'||Array.isArray(value)||typeof value.controllerWorkId!=='string'||!value.controllerWorkId||typeof value.sessionId!=='string'||!value.sessionId||typeof value.workspaceRoot!=='string'||!value.authorization?.id)throw dispatchError('invalid_context','A host-owned pending admission is required');
-  return {...structuredClone(value),workspaceRoot:normalize(value.workspaceRoot)};
+  const {parentLease,parentSignal,...data}=value;
+  return {
+    ...structuredClone(data),workspaceRoot:normalize(value.workspaceRoot),
+    ...(parentLease?{parentLease}:{}),...(parentSignal?{parentSignal}:{}),
+  };
 }
 // No bind HTTP endpoint. Only a host that already owns the admitted turn may bind.
 // verifyCurrent must consult the real Gateway authority, never the model envelope.

@@ -150,3 +150,14 @@
 - 对本机已运行的 Gateway 执行 no-model `reload-plugins`，激活摘要把 5 个工具列为 next-session deferred；随后创建不带 prompt 的验证会话，其 `enabled_toolsets` 已包含 `agis`，证明新会话可继承工具定义。未把新验证会话冒充为原业务会话。
 - 当前没有签发真实 admission 对应的 `connection.json`，AGIS 正式启动入口也未创建 dispatch service/authority resolver；工具 handler 仍会失败关闭。没有提交 prompt、调用模型、执行 Agent 或声称 HC-11 通过。
 - 证据：docs/reviews/2026-11-12-agis-plugin-install-validation.md。下一步接生产 binding，之后需要用户针对模型预算、测试目录和执行/验收身份作真实闭环授权。
+
+## 2026-11-12 — T-114 生产绑定与逐次授权校验
+
+- `startServer` 在真实监听端口确定后创建生产 dispatch runtime，把 dispatch service、native bindings、host 和 admission 专用 `connection.json` 串到同一条启动链路；服务关闭时统一撤销并清理。
+- 原生 job 从真实回调冻结 `sessionId/taskId/sessionKey/workspaceRoot/profile`，在父租约和 AbortSignal 身份下预置 binding；admission 回执到达后再 provisioning。成功、失败、中断、取消和停止路径都会撤销 host 与连接。
+- 新增 authority verifier：每次工具请求都重新 inspect 当前 Gateway admission，核对原 job、会话来源、目录、profile、instance、epoch 和 execution generation；模型自报、终态 job、来源漂移和旧缓存均失败关闭。
+- 修复 Windows 目录大小写、父租约/AbortSignal 在 `structuredClone` 中丢身份，以及连接文件删除失败时内存 binding 未撤销的问题。
+- 原生/分发定向回归 87/87 通过；完整 `npm test` 715/715 通过，0 失败/取消/跳过，70.230 秒。
+- 对真实本机 Gateway 执行 no-model 探测：instance `7d317a59df324a02aeb3db0cb0c0d8f0`，profile `default`，`enabled_toolsets` 含 `agis`，`yolo=false`，未覆盖模型或工具，`prompt_submitted=false`。
+- 默认 `nativeAuthorizationForJob` 的 `allowedAdapters` 仍为空，真实派发必须由明确授权策略提供可用 adapter、目录、预算和验收范围。本轮没有调用真实模型、执行 Agent 或独立验收 Agent，HC-11 保持 OPEN。
+- 证据：docs/reviews/2026-11-12-native-dispatch-host-validation.md。

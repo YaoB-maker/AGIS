@@ -9,7 +9,7 @@ import {workspaceState} from './chat-workspace.mjs';
 import {withWorkRelayBudget,inheritedRelayBudget} from './work-relay-budget.mjs';
 import {inspectNativeExecution,stopNativeExecution} from './native-recovery.mjs';
 import {unlinked} from './project-store.mjs';
-export function createJobs({cwd=process.cwd(),createAgent=createChat,inspectNative=inspectNativeExecution,stopNative=stopNativeExecution,budgetMs=createAgent===createChat&&mainAgentInfo().id==='hermes'?null:policySnapshot().limits.jobBudgetMs}={}){
+export function createJobs({cwd=process.cwd(),createAgent=createChat,inspectNative=inspectNativeExecution,stopNative=stopNativeExecution,nativeDispatchHost=null,budgetMs=createAgent===createChat&&mainAgentInfo().id==='hermes'?null:policySnapshot().limits.jobBudgetMs}={}){
  if(budgetMs!==null&&(!Number.isFinite(budgetMs)||budgetMs<=0||budgetMs>policySnapshot().limits.jobBudgetMs))throw new Error('budgetMs 必须为不超过整项工作预算的正数，或 null 表示无外层时限');
 
  const lockFile=path.join(cwd,'.agis','workspace.lock');fs.mkdirSync(path.dirname(lockFile),{recursive:true});const owner=crypto.randomUUID();
@@ -172,9 +172,20 @@ export function createJobs({cwd=process.cwd(),createAgent=createChat,inspectNati
     const same=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
     if(context.selectedWorkspaceRoot!==null&&!same(actual,fs.realpathSync.native(context.selectedWorkspaceRoot))||context.nativeSession?.sessionId&&context.nativeSession.sessionId!==raw.sessionId)throw Object.assign(Error('原生会话与冻结目录不一致'),{executionUnknown:true});
     executionLeases.bindWorkspace(parentLease,actual);
-    const next={...context,workspaceRoot:actual,nativeSession:{sessionId:raw.sessionId}};saveNative(next);nativeContexts.set(j.id,next);
+    const nativeSession={sessionId:raw.sessionId,taskId:raw.taskId,sessionKey:raw.sessionKey,workspaceRoot:actual,profile:raw.profile};
+    const next={...context,workspaceRoot:actual,nativeSession};saveNative(next);nativeContexts.set(j.id,next);
+    if(nativeDispatchHost){
+      const receipt=nativeDispatchHost.prepare({job:j,nativeSession,parentLease,parentSignal:controller.signal});
+      if(receipt?.admissionHandshake!==true)throw Object.assign(Error('原生工具 admission 握手未建立'),{executionUnknown:true});
+      return receipt;
+    }
    };
-   return withWorkRelayBudget({ledger:j.relayLedger,persist:()=>save(j)},()=>agent.handle(j.message,emit,{signal:controller.signal,jobId:j.id,parentLease,nativeWorkspacePath:budgetMs===null?selectedWorkspace:undefined,onNativeSession,requestId:j.requestId,retryRunId,sourceJobId,policy:j.policy,deadline:j.deadline,attachments:j.attachments}));
+   const onNativeAdmission=proof=>{
+     const context=nativeContexts.get(j.id);
+     if(!nativeDispatchHost||!context?.nativeSession)throw Object.assign(Error('原生工具 admission 没有主机绑定'),{executionUnknown:true});
+     return nativeDispatchHost.authorize({jobId:j.id,proof});
+   };
+   return withWorkRelayBudget({ledger:j.relayLedger,persist:()=>save(j)},()=>agent.handle(j.message,emit,{signal:controller.signal,jobId:j.id,parentLease,nativeWorkspacePath:budgetMs===null?selectedWorkspace:undefined,onNativeSession,onNativeAdmission,nativeBindingHandshake:Boolean(nativeDispatchHost),requestId:j.requestId,retryRunId,sourceJobId,policy:j.policy,deadline:j.deadline,attachments:j.attachments}));
   });
   // 适配器收到 signal 后负责终止进程树；必须等待实际清理结束，才能允许新工作。
   const done=(async()=>{
@@ -196,6 +207,15 @@ export function createJobs({cwd=process.cwd(),createAgent=createChat,inspectNati
     }
    }finally{
     clearTimeout(timer);
+     if(nativeDispatchHost){
+       try{nativeDispatchHost.revokeController(j.id);}
+       catch{
+         if(j.status==='succeeded')j.status='failed';
+         j.error='关闭原生工具连接失败';
+         j.failure={category:'native_tool_cleanup',retryable:false};
+         j.reason='native_tool_cleanup_failed';
+       }
+     }
     if(writerLease)executionLeases.settleWriter(writerLease,{confirmed:j.externalExecutionStatus!=='unknown'});
     if(j.externalExecutionStatus==='unknown')executionLeases.markUnknown(parentLease,'native_stop_unconfirmed');
     executionLeases.finishParent(parentLease);
@@ -227,7 +247,7 @@ export function createJobs({cwd=process.cwd(),createAgent=createChat,inspectNati
    return applyNativeInspection(j,context,proof);
   })().finally(()=>reconciling.delete(id));reconciling.set(id,promise);return promise;
  },
- get:id=>records.get(id),events:(id,after=0)=>(records.get(id)?.events||[]).filter(e=>e.eventId>after),list:()=>[...records.values()].sort((a,b)=>a.startedAt.localeCompare(b.startedAt)),active:()=>active,
+ get:id=>records.get(id),nativeContext:id=>nativeContexts.get(id),events:(id,after=0)=>(records.get(id)?.events||[]).filter(e=>e.eventId>after),list:()=>[...records.values()].sort((a,b)=>a.startedAt.localeCompare(b.startedAt)),active:()=>active,
  async amend(id,{message,requestId}={}){
   const source=records.get(id);if(!source)throw new Error('原工作不存在');if(source.readOnly||typeof source.message!=='string')throw new Error('原始契约无法核验，不能继续原工作');
   if(typeof message!=='string'||!message.trim()||message.length>30000||typeof requestId!=='string'||!requestId||requestId.length>150)throw new Error('纠正要求或请求标识无效');
