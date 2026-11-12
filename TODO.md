@@ -137,6 +137,7 @@
   结果: 部分完成（r4路径修复真实生效；执行因PowerShell语言模式失败，Claude未启动；HC-11仍OPEN）
   证据: docs/reviews/2026-11-12-native-dispatch-host-validation.md, docs/reviews/2026-11-12-native-authorization-verification.md, docs/reviews/2026-11-12-hc11-continuation-validation.md, docs/reviews/2026-11-12-hc11-real-r3-validation.md, docs/reviews/2026-11-12-codex-cwd-validation.md
   进展: `agis-dispatch`已安装并启用；生产启动入口已创建dispatch service、host binding和逐次Gateway authority校验，admission连接文件按父工作生命周期签发/撤销。显式授权文件schema/fingerprint、任务前后manifest、只读验收提示词、verdict解析、验收改文件拒绝、最终成果漂移失效和调用链manifest已接线；定向72/72、最终完整回归723/723通过
+  下一步: [按计划先验证 Windows 执行说明，再进行新授权的真实闭环](docs/superpowers/plans/2026-11-12-hc11-next-steps.md)。
   阻塞: r4执行器使用.NET文件方法被受限语言模式拒绝；标准cmdlet已独立无模型验证。尚需新授权后真实执行与Claude验收，不重置原预算。证据docs/handoffs/2026-11-12-hc11-r4.md
 
 - [!] T-115 桌面与操作系统恢复稳定性验收

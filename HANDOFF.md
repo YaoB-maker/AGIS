@@ -1,9 +1,9 @@
 # AGIS 最新交接
 
-更新：2026-11-12。分支codex/hermes-dispatch。最新：[r4真实测试交接](docs/handoffs/2026-11-12-hc11-r4.md)。
+2026-11-12 · 开发分支 `codex/hermes-dispatch`
 
-路径大小写修复已在真实回合生效，命令能够启动；本轮因PowerShell受限语言模式拒绝.NET写法而失败，Claude未启动、hello.txt不存在，HC-11仍OPEN。独立目录的无模型标准Set-Content写入已核对精确12字节；不是对原失败任务补认通过。
+先读[下一阶段实施计划](docs/superpowers/plans/2026-11-12-hc11-next-steps.md)，其中列出用户将看到的效果、Windows 执行说明改在哪里、HC-11 通过所需的四项证据和 T-115 的验证顺序。[本阶段交接](docs/handoffs/2026-11-12-hc11-plan.md)
 
-下一步：明确兼容写法后，在新授权下完成真实执行与独立验收。本轮预算封存，没有自动重试。四处工作副本修改及两个恢复补丁仍见[修复交接](docs/handoffs/2026-11-12-codex-cwd-fix.md)。
+当前 T-114 / HC-11 仍待通过。r4 已验证规范目录和原会话失败回传；Codex 写入失败，Claude 未启动，文件未生成。独立目录里标准 cmdlet 写出了预期的 12 字节。r4 账本已封存，下一步先做离线提示词改进，真实重测使用新的授权。[r4 记录](docs/handoffs/2026-11-12-hc11-r4.md)
 
-接续顺序：[规则](AGENTS.md)、[状态](PROJECT_STATE.md)、[唯一任务清单](TODO.md)、[日志](DEVLOG.md)。
+本机四处未提交修改及两份补丁见[修复交接](docs/handoffs/2026-11-12-codex-cwd-fix.md)。接续入口为[规则](AGENTS.md)、[状态](PROJECT_STATE.md)、[任务清单](TODO.md)和[日志](DEVLOG.md)。
