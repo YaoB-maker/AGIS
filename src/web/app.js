@@ -464,7 +464,7 @@ function describeError(error) {
   return message;
 }
 async function api(url, options = {}) {
-  const response = await fetch(url,{signal:AbortSignal.timeout(70000),...options});
+  const response = await (window.agisFetch || fetch)(url,{signal:AbortSignal.timeout(70000),...options});
   const data = await response.json();
   if (!response.ok) { const error = new Error(data.error || data.message || `请求失败（状态码 ${response.status}）`); error.status = response.status; throw error; }
   return data;

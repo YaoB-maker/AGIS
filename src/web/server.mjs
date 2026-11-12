@@ -25,6 +25,8 @@ import {withAgentBudget} from '../agent-budget.mjs';
 import {handleProjectsApi} from './projects-api.mjs';
 import { FUNDING_ORDER, RELAY_ROLES, loadRoutingConfig, saveRoutingConfig } from '../model-routing.mjs';
 import { collectModelInventory } from '../model-inventory.mjs';
+import {createRequestTrust} from './request-trust.mjs';
+import {createDispatchApi} from './dispatch-api.mjs';
 
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -38,6 +40,7 @@ const MIME = {
 
 export function startServer({ port = 5180, host = "127.0.0.1", cwd = process.cwd(), createAgent = createChat,
   workspacePicker=pickWorkspace,
+  dispatchOptions={},
   projectOptions = {},
   createJobManager = createJobs,
   collectInventory = collectModelInventory,
@@ -53,10 +56,16 @@ export function startServer({ port = 5180, host = "127.0.0.1", cwd = process.cwd
   const submit = input => { if(projectsError)throw new Error('项目管理状态无法核验，已暂停写任务，请先修复项目管理记录');if (restoring) throw new Error('经验版本正在恢复，请稍后提交新工作'); if(projects?.projectBusy('default'))throw new Error('当前项目的长期目标正在执行，请等待或暂停目标');const job=jobs.submit(input);projects?.notifyIdle();return job; };
   const chat = {accept:(message,options={})=>submit({message,requestId:options.requestId||crypto.randomUUID(),attachments:options.attachments||[]}),handle: async (message,emit,options={}) => {const job=options.job||chat.accept(message,options);let after=0;while(true){for(const event of jobs.events(job.id,after)){emit(event);after=event.eventId;}if(job.finishedAt)break;await new Promise(r=>setTimeout(r,100));}}};
 
+  const trust=createRequestTrust({host,getPort:()=>server.address()?.port});
+  const dispatchApi=createDispatchApi(dispatchOptions);
   const server = http.createServer(async (req, res) => {
-    const url = new URL(req.url, `http://${req.headers.host}`);
     try {
+      res.setHeader('X-Content-Type-Options','nosniff');
       const json=(code,data)=>send(res,code,JSON.stringify(data),MIME['.json']);
+      const {url,session}=trust.inspect(req);
+      if(session)return json(200,session);
+      if(url.pathname==='/session-client.js')return send(res,200,fs.readFileSync(path.join(HERE,'session-client.js'),'utf8'),MIME['.js']);
+      if(await dispatchApi({req,url,json,readBody}))return;
       if(await handleProjectsApi({req,url,json,readBody,manager:projects,error:projectsError}))return;
       if(url.pathname==='/api/discovery'||url.pathname.startsWith('/api/discovery/')) {
         try {
@@ -202,7 +211,7 @@ export function startServer({ port = 5180, host = "127.0.0.1", cwd = process.cwd
       }
       send(res, 404, "not found", "text/plain; charset=utf-8");
     } catch (e) {
-      send(res, 500, JSON.stringify({ error: String(e.message || e) }), MIME[".json"]);
+      send(res, e.statusCode||500, JSON.stringify({ error: String(e.message || e),code:e.code||'internal_error' }), MIME[".json"]);
     }
   });
 

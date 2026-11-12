@@ -24,6 +24,26 @@ function fixture(t,handler){
   return {cwd,agent,events,commands,send,close,emit:e=>events.push(e)};
 }
 
+test('原生审批公开事件只保留允许字段并脱敏，不泄漏原始命令参数',async t=>{
+  const f=fixture(t,(c,send,close)=>{if(c.message){
+    send({type:'native_request',promptId:'p-safe',kind:'approval',text:'run --api_key=synthetic-private-value',choices:['allow','deny'],debug:'Bearer synthetic-private-value'});
+    send({type:'result',ok:true,text:'done',outcome:'completed'});close();
+  }});
+  await f.agent.handle('test safe public approval',f.emit,{jobId:'public-safe'});
+  const question=f.events.find(e=>e.type==='native_request');
+  assert.equal(question.debug,undefined);assert.doesNotMatch(JSON.stringify(question),/synthetic-private-value/);
+  assert.deepEqual(question.choices,['allow','deny']);
+});
+test('原生会话公开字段也脱敏且不转发未知调试字段',async t=>{
+  const f=fixture(t,(c,send,close)=>{if(c.message){
+    send({type:'native_session',sessionId:'native-safe',model:'model api_key=synthetic-model-key',debug:'Bearer synthetic-debug-key'});
+    send({type:'result',ok:true,text:'done',outcome:'completed'});close();
+  }});
+  await f.agent.handle('test safe native session metadata',f.emit,{jobId:'metadata-safe'});
+  const session=f.events.find(e=>e.type==='native_session');
+  assert.equal(session.debug,undefined);assert.doesNotMatch(JSON.stringify(session),/synthetic-model-key|synthetic-debug-key/);
+});
+
 test('原生入口仅传用户请求和持久标识，不覆盖 Hermes 模型工具权限或注入旧主控提示',async t=>{
   const f=fixture(t,(c,send,close)=>{if(c.message){assert.equal(c.message,'读取中文路径');assert.ok(!('model' in c));assert.ok(!('toolsets' in c));assert.ok(!('yolo' in c));send({type:'native_session',sessionId:'native-1',model:'user-model'});send({type:'native_delta',text:'正在读取'});send({type:'result',ok:true,text:'读取完成',outcome:'completed'});close();}});
   await f.agent.handle('读取中文路径',f.emit,{jobId:'one',requestId:'stable'});

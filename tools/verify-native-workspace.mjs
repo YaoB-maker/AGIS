@@ -1,3 +1,4 @@
+import {clientFetch as fetch} from '../src/web/client-fetch.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';

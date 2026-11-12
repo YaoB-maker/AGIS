@@ -15,7 +15,7 @@
   async function request(url, method = 'GET', body) {
     const options = { method };
     if (body !== undefined) { options.headers = { 'Content-Type': 'application/json' }; options.body = JSON.stringify(body); }
-    const response = await fetch(url, options);
+    const response = await (window.agisFetch || fetch)(url, options);
     const data = await response.json();
     if (!response.ok) {
       const error = new Error(typeof data.error === 'string' ? data.error : '请求失败，请稍后重试。');

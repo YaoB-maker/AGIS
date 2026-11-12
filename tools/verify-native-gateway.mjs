@@ -1,3 +1,4 @@
+import {clientFetch as fetch} from '../src/web/client-fetch.mjs';
 // Explicit live verification against the user's existing Hermes; no native config changes.
 import fs from 'node:fs';
 import path from 'node:path';

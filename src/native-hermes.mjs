@@ -9,6 +9,20 @@ import {redactDiagnostics} from './diagnostics.mjs';
 import {workspaceState} from './chat-workspace.mjs';
 
 const controls = new Map();
+const PUBLIC_FIELDS={
+  native_request:['promptId','kind','text','choices'],
+  native_session:['sessionId','model','cwd','profile','gateway'],
+  native_settled:['promptId'],native_delta:['text'],log:['text'],status:['text'],
+};
+function publicNativeEvent(event){
+  const safe={type:event.type};
+  for(const key of PUBLIC_FIELDS[event.type]||[]){
+    const value=event[key];
+    if(typeof value==='string')safe[key]=redactDiagnostics(value);
+    else if(key==='choices'&&Array.isArray(value))safe[key]=value.map(choice=>redactDiagnostics(choice));
+  }
+  return safe;
+}
 export async function respondNative(jobId, promptId, answer) {
   const control=controls.get(jobId);
   if(!control)throw new Error('Hermes 回合已结束或服务已重启，请到 Hermes 中接续');
@@ -48,27 +62,34 @@ export function createNativeHermesAgent({cwd=process.cwd(),spawnProcess=spawn,in
       const control={respond:(promptId,answer)=>new Promise((yes,no)=>{
         const question=questions.get(promptId);
         if(!question||typeof answer!=='string'||answer.length>30000){no(new Error('回应或问题标识无效'));return;}
-        if(question.kind==='approval'&&!question.choices.includes(answer)){no(new Error('权限选择无效'));return;}
+        if(question.kind==='approval'&&!question.publicChoices.includes(answer)){no(new Error('权限选择无效'));return;}
+        const nativeAnswer=question.kind==='approval'?question.choices[question.publicChoices.indexOf(answer)]:answer;
         const id=crypto.randomUUID();
         const timer=setTimeout(()=>{pending.delete(id);no(new Error('Hermes 回应回执超时，请核对会话后再操作'));},15000);
-        pending.set(id,{yes,no,timer});send({type:'respond',prompt_id:promptId,answer,request_id:id});
+        pending.set(id,{yes,no,timer});send({type:'respond',prompt_id:question.promptId,answer:nativeAnswer,request_id:id});
       })};
       controls.set(jobId,control);
       function consume(event){
         if(event.type==='result'){result=event;return;}
         if(event.type==='bridge_error'){failure=Object.assign(new Error(redactDiagnostics(event.error)),{stopUnconfirmed:event.stopUnconfirmed===true});return;}
         if(event.type==='response_ack'){
-          const p=pending.get(event.requestId);if(p){clearTimeout(p.timer);pending.delete(event.requestId);event.ok?p.yes({ok:true}):p.no(new Error(event.error));}return;
+          const p=pending.get(event.requestId);if(p){clearTimeout(p.timer);pending.delete(event.requestId);event.ok?p.yes({ok:true}):p.no(new Error(redactDiagnostics(event.error)));}return;
         }
         if(event.type==='native_request'){
-          questions.set(event.promptId,event);emit(event);emit({type:'phase',phase:'waiting_user',needsUser:true,reason:'Hermes 需要你的回应'});return;
+          const safe=publicNativeEvent(event);
+          safe.choices ||= [];
+          safe.choices=safe.choices.map((choice,index,all)=>all.filter(value=>value===choice).length>1?choice+' ['+(index+1)+']':choice);
+          if(safe.promptId!==event.promptId)safe.promptId=crypto.randomUUID();
+          // Keep original protocol values privately; expose only redacted display values.
+          questions.set(safe.promptId,{...event,publicChoices:safe.choices});emit(safe);
+          emit({type:'phase',phase:'waiting_user',needsUser:true,reason:'Hermes 需要你的回应'});return;
         }
         if(event.type==='native_settled'){
-          questions.delete(event.promptId);emit(event);if(!questions.size)emit({type:'phase',phase:'executing',needsUser:false,reason:null});return;
+          const key=[...questions].find(([,question])=>question.promptId===event.promptId)?.[0]||publicNativeEvent(event).promptId;
+          questions.delete(key);emit({...publicNativeEvent(event),promptId:key});if(!questions.size)emit({type:'phase',phase:'executing',needsUser:false,reason:null});return;
         }
         if(['native_session','native_delta','log','status'].includes(event.type)){
-          if(typeof event.text==='string')event.text=redactDiagnostics(event.text);
-          emit(event);
+          emit(publicNativeEvent(event));
         }
       }
       child.stdout.on('data',chunk=>{

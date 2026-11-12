@@ -1,3 +1,4 @@
+import {clientFetch as fetch} from '../src/web/client-fetch.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

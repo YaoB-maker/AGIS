@@ -47,16 +47,16 @@
   结果: PASS
   证据: docs/reviews/2026-11-12-dispatch-service-validation.md
 
-- [/] T-105 实现可信工具/API入口与脱敏
+- [x] T-105 实现可信工具/API入口与脱敏
   类型: 开发
   依赖: T-104
   文件: src/web/dispatch-api.mjs, src/web/server.mjs, src/diagnostics.mjs, src/native-hermes.mjs, tests/
   验收: HC-09；FR-10/11；R-04/05关闭，合法CLI/浏览器可用
   验证: 跨站、伪工具调用、合成凭证、HTTP/附件/桌面兼容RED→GREEN
-  结果: 未执行
-  证据: 待生成
+  结果: PASS
+  证据: docs/reviews/2026-11-12-request-trust-validation.md
 
-- [ ] T-106 复用已有Codex/Claude原生适配器
+- [/] T-106 复用已有Codex/Claude原生适配器
   类型: 开发
   依赖: T-104
   文件: src/adapters/, src/process.mjs, tests/

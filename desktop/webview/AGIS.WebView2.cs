@@ -473,10 +473,26 @@ namespace AgisDesktop
             }
         }
 
+        private static string ReadClientToken(string url)
+        {
+            var endpoint = new Uri(url).GetLeftPart(UriPartial.Authority) + "/api/client-session";
+            var request = (HttpWebRequest)WebRequest.Create(endpoint);
+            request.Headers["X-AGIS-Client"] = "1";
+            request.Timeout = 2500;
+            request.ReadWriteTimeout = 2500;
+            using (var response = (HttpWebResponse)request.GetResponse())
+            using (var reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
+            {
+                var result = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(reader.ReadToEnd());
+                return Convert.ToString(result["token"]);
+            }
+        }
+
         private static void PostEmpty(string url)
         {
             var request = (HttpWebRequest)WebRequest.Create(url);
             request.Method = "POST";
+            request.Headers["X-AGIS-Client-Token"] = ReadClientToken(url);
             request.ContentType = "application/json";
             request.Timeout = 2500;
             request.ReadWriteTimeout = 2500;

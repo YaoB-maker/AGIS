@@ -27,7 +27,7 @@
   async function request(url, method = 'GET', body) {
     const options = { method };
     if (body !== undefined) { options.headers = { 'Content-Type': 'application/json' }; options.body = JSON.stringify(body); }
-    const response = await fetch(url, options);
+    const response = await (window.agisFetch || fetch)(url, options);
     let data;
     try { data = await response.json(); } catch { throw new Error('响应未完整收到。请保留内容，再次点击会重用同一请求。'); }
     if (!response.ok) {

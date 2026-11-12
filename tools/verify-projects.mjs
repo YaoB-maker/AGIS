@@ -1,3 +1,4 @@
+import {clientFetch as fetch} from '../src/web/client-fetch.mjs';
 // Explicit local functional rehearsal. It never calls real model providers.
 import fs from 'node:fs';
 import os from 'node:os';
