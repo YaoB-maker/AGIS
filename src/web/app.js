@@ -48,6 +48,13 @@ let relayRouting = null;
 let relayInventory = null;
 let relayChanging = false;
 let nativeAnswering = false;
+let capabilityView = null;
+let capabilityVersion = 0;
+let identityCompatible = false;
+let identityChecked = false;
+let identityFingerprint = null;
+let identityCheckPromise = null;
+const webProtocolVersion = 1;
 const nativeRepliesSent = new Set();
 const uploadExtensions = new Set('txt md csv json yaml yml xml html svg js mjs ts tsx jsx py css sql log png jpg jpeg webp gif pdf docx xlsx'.split(' '));
 
@@ -150,11 +157,59 @@ const time = (value, date = false) => {
   return Number.isNaN(d.valueOf()) ? '时间未知' : new Intl.DateTimeFormat('zh-CN', date ? {month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false} : {hour:'2-digit',minute:'2-digit',hour12:false}).format(d);
 };
 
+function showIdentityNotice(message) {
+  const notice=$('connection-notice');
+  notice.hidden=false;
+  notice.title='';
+  notice.querySelector('span').textContent=message;
+  const reconnect=$('reconnect');
+  reconnect.textContent='刷新页面';
+}
+
+function checkServerIdentity() {
+  if(identityCheckPromise)return identityCheckPromise;
+  identityCheckPromise=(async()=>{
+    try {
+      const identity=await api('/api/identity');
+      const valid=identity?.app==='agis'
+        && identity?.protocolVersion===webProtocolVersion
+        && typeof identity.appVersion==='string' && Boolean(identity.appVersion)
+        && typeof identity.buildId==='string' && Boolean(identity.buildId)
+        && typeof identity.startupInstance==='string' && Boolean(identity.startupInstance)
+        && typeof identity.workbenchRoot==='string' && Boolean(identity.workbenchRoot);
+      if(!valid)throw Object.assign(new Error('服务身份或协议信息不完整'),{code:'identity_incompatible'});
+      const fingerprint=`${identity.buildId}|${identity.startupInstance}`;
+      if(identityFingerprint && fingerprint!==identityFingerprint)throw Object.assign(new Error('服务器构建或启动实例已变化'),{code:'identity_changed'});
+      identityFingerprint=fingerprint;
+      identityCompatible=true;
+      $('connection-notice').hidden=true;
+      $('connection-notice').title='';
+      $('reconnect').textContent='重新连接';
+      return true;
+    }catch(error) {
+      identityCompatible=false;
+      const message=error?.code==='identity_changed'
+        ? '服务器已更新或重启，旧页面与新服务不兼容。请刷新页面后再继续。'
+        : error?.code==='identity_incompatible'
+          ? '页面与服务器协议不兼容，请刷新页面后再继续。'
+          : '暂时无法核验服务身份，请检查连接后刷新页面。';
+      showIdentityNotice(message);
+      return false;
+    }finally {
+      identityChecked=true;
+      identityCheckPromise=null;
+      syncBusy();
+    }
+  })();
+  return identityCheckPromise;
+}
+
 async function loadState() {
   if (stateLoading) return;
   clearTimeout(stateTimer);
   stateLoading = true;
   try {
+    await checkServerIdentity();
     const response = await fetch('/api/state', { signal: AbortSignal.timeout(70000) });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
@@ -162,7 +217,7 @@ async function loadState() {
     state = { ...data, needsAttention: list(data.needsAttention) };
     if (data.modelHealth) renderHealth(data.modelHealth);
     if (data.mainAgent?.name) $('main-agent-label').textContent = '主控：'+data.mainAgent.name;
-    $('connection-notice').hidden = true;
+    if(identityCompatible)$('connection-notice').hidden = true;
     renderAdapters();
     renderRuns();
     renderHistory();
@@ -247,6 +302,125 @@ function renderAdapters() {
     const value=v=>typeof v==='object'?JSON.stringify(v):v;
     return `<details class="adapter-configuration"><summary>${esc(a.name || a.id)} · 实际配置（只读）</summary><dl>${[['source','来源'],['model','模型'],['endpoint','服务地址'],['capabilities','能力']].map(([key,label])=>`<dt>${label}</dt><dd>${esc(value(config[key]) ?? '未提供')}</dd>`).join('')}</dl></details>`;
   }).join('');
+}
+
+function chainStatusLabel(stageId, value) {
+  const status=String(value || 'unknown');
+  if(stageId==='native_round' && status==='succeeded') return 'Hermes 回合完成';
+  if(stageId==='dispatch' && status==='not_recorded') return '未记录 AGIS 派发';
+  if(stageId==='agent_execution' && status==='succeeded') return 'Agent 已执行';
+  if(stageId==='verification' && status==='pass') return '独立验收通过';
+  if(stageId==='adoption' && status==='adopted') return '已采用';
+  return {
+    succeeded:'成功',
+    failed:'失败',
+    cancelled:'已停止',
+    interrupted:'已中断',
+    execution_unknown:'执行状态未知',
+    running:'进行中',
+    queued:'等待执行',
+    waiting_user:'等待回应',
+    stopping:'正在停止',
+    unavailable:'无法读取',
+    not_recorded:'未记录',
+    not_verified:'待独立验收',
+    pass:'通过',
+    completed:'已完成',
+    adopted:'已采用',
+    ok:'成功',
+    pending:'待处理',
+    incomplete:'验收不完整',
+    unknown:'状态未知',
+  }[status] || status;
+}
+
+function chainStatusCss(value) {
+  const status=String(value || '');
+  if(['succeeded','pass','completed','adopted','verified','ok'].includes(status)) return 'good';
+  if(['failed','unavailable','execution_unknown'].includes(status)) return 'failed';
+  if(['cancelled','interrupted'].includes(status)) return 'bad';
+  if(['running','queued','waiting_user','stopping','pending'].includes(status)) return 'running';
+  return '';
+}
+
+function chainEvidenceRef(ref) {
+  if(!ref || typeof ref!=='object') return '<span class="call-chain-muted">未记录证据引用</span>';
+  const values=[
+    ref.kind ? `类型：${esc(ref.kind)}` : '',
+    ref.batchId ? `批次：${esc(ref.batchId)}` : '',
+    ref.taskId ? `任务：${esc(ref.taskId)}` : '',
+    ref.sha256 ? `SHA-256：${esc(ref.sha256)}` : '',
+    Number.isFinite(ref.byteLength) ? `大小：${esc(ref.byteLength)} bytes` : '',
+  ].filter(Boolean);
+  return values.length ? values.join(' · ') : '<span class="call-chain-muted">证据字段为空</span>';
+}
+
+function callChainHTML(chain) {
+  if(!chain || typeof chain!=='object' || typeof chain.controllerWorkId!=='string') return '';
+  const stages=Object.fromEntries(list(chain.stages).map(stage=>[stage.id,stage]));
+  const round=chain.round && typeof chain.round==='object' ? chain.round : {};
+  const dispatch=chain.dispatch && typeof chain.dispatch==='object' ? chain.dispatch : {};
+  const verification=chain.verification && typeof chain.verification==='object' ? chain.verification : {};
+  const adoption=chain.adoption && typeof chain.adoption==='object' ? chain.adoption : {};
+  const native=round.native && typeof round.native==='object' ? round.native : {};
+  const stageOrder=['native_round','dispatch','agent_execution','verification','adoption'];
+  const stageLabels={native_round:'Hermes 回合',dispatch:'派发批次',agent_execution:'Agent 执行',verification:'独立验收',adoption:'成果采用'};
+  const stageIcons={native_round:'message',dispatch:'layers',agent_execution:'activity',verification:'shield',adoption:'check'};
+  const stageStatus=id=>stages[id]?.status || ({
+    native_round:round.status,
+    dispatch:dispatch.status,
+    agent_execution:list(dispatch.batches).flatMap(batch=>list(batch.tasks).map(task=>task.status))[0],
+    verification:verification.status,
+    adoption:adoption.status,
+  })[id];
+  const track=stageOrder.map((id,index)=>{
+    const value=stageStatus(id);
+    return `<div class="call-chain-stage" data-chain-stage="${esc(id)}"><span class="call-chain-stage-icon">${icon(stageIcons[id])}</span><div><span class="call-chain-stage-name">${esc(stageLabels[id])}</span><strong class="badge ${chainStatusCss(value)}">${esc(chainStatusLabel(id,value))}</strong></div>${index<stageOrder.length-1?'<span class="call-chain-arrow" aria-hidden="true">→</span>':''}</div>`;
+  }).join('');
+  const mode=round.mode==='legacy_pipeline'?'旧规划执行管线':'原生 Hermes 对话';
+  const budget=round.budget && typeof round.budget==='object' ? round.budget : {};
+  const cost=budget.cost && typeof budget.cost==='object' ? budget.cost : {};
+  const budgetText=budget.kind==='external_unknown'
+    ? `外层无总时限 · 费用${cost.status==='unknown'||!cost.status?'未知':esc(chainStatusLabel('',cost.status))}`
+    : budget.kind==='bounded'
+      ? `AGIS 阶段截止：${esc(budget.deadline || '未记录')} · 费用未知`
+      : '预算：未记录';
+  const batchHtml=list(dispatch.batches).map((batch,index)=>{
+    const taskHtml=list(batch.tasks).map(task=>{
+      const invocation=task.invocation && typeof task.invocation==='object' ? task.invocation : {};
+      const result=task.result && typeof task.result==='object' ? task.result : null;
+      return `<article class="call-chain-task" data-chain-task="${esc(task.id || '')}"><div class="call-chain-task-head"><strong>${esc(task.title || task.role || task.id || '未命名任务')}</strong><span class="badge ${chainStatusCss(task.status)}">${esc(chainStatusLabel('agent_execution',task.status))}</span></div><dl><dt>任务 ID</dt><dd class="call-chain-id">${esc(task.id || '未记录')}</dd><dt>角色 / 执行器</dt><dd>${esc(task.role || '未记录')} · ${esc(task.adapterId || invocation.adapterId || '未记录')}</dd><dt>原生调用 ID</dt><dd class="call-chain-id">${esc(invocation.id || '未记录')}</dd><dt>Agent 会话 ID</dt><dd class="call-chain-id">${esc(invocation.nativeSessionId || '未记录')}</dd><dt>退出证据</dt><dd>${invocation.processExited===true?'进程已退出':invocation.processExited===false?'进程尚未退出':'未记录'} · ${invocation.treeExitConfirmed===true?'进程树退出已确认':'进程树退出未确认'}</dd><dt>结果回传</dt><dd>${esc(result ? (result.summary || chainStatusLabel('',result.status || 'unknown')) : '结果状态未记录')}</dd></dl><div class="call-chain-evidence-block"><strong>结果证据</strong><p>命令：${esc(list(result?.commands).join('\n') || '未记录')}</p><p>文件：${esc(list(result?.changedFiles).join('\n') || '未记录')}</p><p>结果引用：${chainEvidenceRef(task.resultRef)}</p></div></article>`;
+    }).join('');
+    return `<details class="call-chain-batch" data-chain-batch="${esc(batch.batchId || '')}"><summary><span>${esc(String(index+1).padStart(2,'0'))} · 派发批次 ${esc(batch.batchId || '未记录')}</span><span class="badge ${chainStatusCss(batch.status)}">${esc(chainStatusLabel('dispatch',batch.status))}</span></summary><div class="call-chain-batch-body"><dl><dt>验收状态</dt><dd>${esc(chainStatusLabel('verification',batch.verificationStatus))}</dd><dt>事件序列</dt><dd>${esc(batch.eventSequence ?? '未记录')}</dd><dt>结果版本</dt><dd>${esc(batch.resultVersion ?? '未记录')}</dd><dt>批次证据</dt><dd>${list(batch.evidenceRefs).map(chainEvidenceRef).join('<br>') || '未记录'}</dd></dl>${taskHtml || '<p class="call-chain-muted">批次尚未记录执行任务。</p>'}</div></details>`;
+  }).join('');
+  const dispatchReason=dispatch.reason==='native_tool_dispatch_not_recorded'?'本回合没有记录 AGIS 原生工具派发；普通聊天不会自动生成批次。':dispatch.reason || '';
+  const verificationEvidence=chainEvidenceRef(verification.evidenceRef);
+  const adoptionEvidence=chainEvidenceRef(adoption.evidenceRef);
+  return `<section class="call-chain" aria-label="Hermes 到 Agent 调用链"><div class="call-chain-head"><div><strong>从 Hermes 到成果采用</strong><p>每层状态直接来自结构化记录；上游成功不会自动提升下游状态。</p></div><a class="call-chain-json" href="/api/call-chain/${encodeURIComponent(chain.controllerWorkId)}">查看调用链 JSON 证据</a></div><div class="call-chain-track">${track}</div><div class="call-chain-grid"><article class="call-chain-panel"><h4>${icon('message')}Hermes 回合</h4><dl><dt>运行模式</dt><dd>${esc(mode)}</dd><dt>原生会话 ID</dt><dd class="call-chain-id">${esc(native.sessionId || '未记录')}</dd><dt>模型</dt><dd>${esc(native.model || '沿用 Hermes 配置，型号未记录')}</dd><dt>工作目录</dt><dd class="call-chain-id">${esc(native.cwd || '未记录')}</dd><dt>预算</dt><dd>${budgetText}</dd></dl></article><article class="call-chain-panel"><h4>${icon('layers')}派发与回传</h4>${batchHtml || `<p class="call-chain-muted">${esc(dispatchReason || '没有记录派发批次。')}</p>`}</article><article class="call-chain-panel"><h4>${icon('shield')}独立验收</h4><dl><dt>状态</dt><dd><span class="badge ${chainStatusCss(verification.status)}">${esc(chainStatusLabel('verification',verification.status))}</span></dd><dt>说明</dt><dd>${esc(verification.reason || '没有独立验收记录。')}</dd><dt>manifest</dt><dd class="call-chain-id">${esc(verification.manifestHash || '未记录')}</dd><dt>证据</dt><dd>${verificationEvidence}</dd></dl></article><article class="call-chain-panel"><h4>${icon('check')}成果采用</h4><dl><dt>状态</dt><dd><span class="badge ${chainStatusCss(adoption.status)}">${esc(chainStatusLabel('adoption',adoption.status))}</span></dd><dt>说明</dt><dd>${esc(adoption.reason || '没有采用记录。')}</dd><dt>采用请求</dt><dd class="call-chain-id">${esc(adoption.requestId || '未记录')}</dd><dt>证据</dt><dd>${adoptionEvidence}</dd></dl></article></div><details class="call-chain-evidence" data-key="call-chain-limitations-${esc(chain.controllerWorkId)}"><summary>状态边界与已知限制 · ${esc(list(chain.limitations).length)} 条</summary><ul>${list(chain.limitations).map(item=>`<li>${esc(item)}</li>`).join('') || '<li>未记录限制说明。</li>'}</ul><p>链路版本 ${esc(chain.version || '未记录')} · 序列 ${esc(chain.sequence ?? '未记录')} · 读取时间 ${esc(time(chain.generatedAt,true))}</p></details></section>`;
+}
+
+function renderCapabilities(capabilities) {
+  capabilityView=capabilities && typeof capabilities==='object' ? capabilities : null;
+  const target=$('workspace-capabilities');
+  if(!capabilityView || !Array.isArray(capabilityView.modes)) {
+    target.innerHTML='<p class="call-chain-muted">能力目录格式不完整，当前不推断可用操作。</p>';
+    return;
+  }
+  const modes=capabilityView.modes.map(mode=>`<article class="capability-mode" data-capability-mode="${esc(mode.id || '')}"><div class="capability-mode-head"><strong>${esc(mode.label || mode.id || '未命名模式')}</strong><span class="badge ${mode.active?'good':mode.available?'':'bad'}">${mode.active?'当前模式':mode.available?'可用':'不可用'}</span></div><ul>${list(mode.operations).map(operation=>`<li class="${operation.available?'':'unavailable'}"><span>${operation.available?'✓':'—'}</span><div><strong>${esc(operation.label || operation.id || '未命名操作')}</strong>${operation.available?'':`<small>原因：${esc(operation.reason || '服务未说明')}</small>`}</div></li>`).join('') || '<li>未记录操作。</li>'}</ul><details><summary>模式限制</summary><ul>${list(mode.limitations).map(item=>`<li>${esc(item)}</li>`).join('')}</ul></details></article>`).join('');
+  const readonly=capabilityView.readonly && typeof capabilityView.readonly==='object' ? capabilityView.readonly : {};
+  const layers=list(capabilityView.statusLayers).map(layer=>`<li><strong>${esc(layer.label || layer.id)}</strong><span>${esc(layer.meaning || '未记录含义')}</span></li>`).join('');
+  target.innerHTML=`<div class="capability-summary"><span>当前模式：<strong>${esc((list(capabilityView.modes).find(mode=>mode.active)||{}).label || capabilityView.activeMode || '未记录')}</strong></span><span>扫描模型调用：${esc(readonly.discovery?.modelCallsOnScan ?? '未记录')}</span><span>巡检自动派发：${readonly.discovery?.autoDispatch===false?'关闭':'未确认'}</span><span>经验自动派发：${readonly.learning?.autoDispatch===false?'关闭':'未确认'}</span></div><div class="capability-modes">${modes}</div><details class="capability-layers"><summary>状态层级与只读边界</summary><ul>${layers}</ul><p>巡检扫描只读取现有记录；提交建议仍需预览和明确确认。经验文件只读，候选经验不等同于已验证方法，恢复需要明确确认。</p></details>`;
+}
+
+async function loadCapabilities() {
+  const version=++capabilityVersion;
+  $('workspace-capabilities').innerHTML='<p class="call-chain-muted">正在读取运行模式与操作范围…</p>';
+  try {
+    const data=await api('/api/capabilities');
+    if(version===capabilityVersion)renderCapabilities(data);
+  }catch(error) {
+    if(version===capabilityVersion)$('workspace-capabilities').innerHTML=`<p class="call-chain-muted">能力目录暂时无法读取：${esc(describeError(error))}。页面不会推断未知能力。</p>`;
+  }
 }
 
 function renderWorkflow() {
@@ -438,7 +612,10 @@ function renderDetail(data) {
 function scrollChat() { $('chat-scroll').scrollTop = $('chat-scroll').scrollHeight; }
 const terminal = job => ['succeeded','failed','cancelled','interrupted'].includes(job.status);
 const activeJob = () => [...jobs.values()].find(job => !terminal(job));
-const jobLabel = job => ({succeeded:'已完成',failed:'需要处理',cancelled:'已停止',interrupted:'已中断'})[job.status] || ({planning:'正在理解目标',executing:'正在执行',waiting_user:'等待你的回应',verifying:'正在验收',reflecting:'正在整理经验'})[job.phase] || '处理中';
+const jobLabel = job => {
+  if(job?.status==='succeeded' && job.callChain?.round?.mode==='native_chat')return 'Hermes 回合完成';
+  return ({succeeded:'已完成',failed:'需要处理',cancelled:'已停止',interrupted:'已中断'})[job?.status] || ({planning:'正在理解目标',executing:'正在执行',waiting_user:'等待你的回应',verifying:'正在验收',reflecting:'正在整理经验'})[job?.phase] || '处理中';
+};
 function learningLabel(learning={}) {
   if(learning.saved)return '复盘完成 · 已记录候选经验';
   return {queued:'等待后台复盘',running:'后台复盘中',succeeded:'复盘完成 · 未新增方法',reviewed:'复盘完成 · 未新增方法',skipped:'已跳过复盘',cancelled:'复盘已取消',interrupted:'复盘已中断',failed:'复盘失败'}[learning.status] || '复盘状态未验证';
@@ -481,6 +658,7 @@ function pendingNativeQuestion(job=activeJob()) {
 }
 async function answerNativeQuestion(jobId,promptId,answer,{inputId}={}){
   if(nativeAnswering||stopping)return false;
+  if(!identityCompatible){showAction('页面与服务协议不兼容，请刷新页面后再回答。',true);return false;}
   const job=jobs.get(jobId);
   if(!job||terminal(job)||!job.events.some(e=>e.type==='native_request'&&e.promptId===promptId)){showAction('该问题已结束，请查看最新状态。',true);return false;}
   nativeAnswering=true;syncBusy();showAction('正在把回答发送给 Hermes…');
@@ -497,10 +675,10 @@ function syncBusy() {
   const active = activeJob();
   const question=pendingNativeQuestion(active);
   const replying=question?.kind==='clarify';
-  const busy = recovering || sending || amending || modelChanging || Boolean(active);
+  const busy = !identityCompatible || recovering || sending || amending || modelChanging || Boolean(active);
   for(const id of ['chat-workspace-open','chat-workspace-current','chat-workspace-browse','chat-workspace-apply','chat-workspace-default'])$(id).disabled=busy||chatWorkspaceLoading;
   $('chat-input').disabled=false;$('chat-input').readOnly=false;
-  $('send-btn').disabled = recovering || sending || nativeAnswering || stopping || amending || modelChanging || chatWorkspaceLoading || learningRestoring || (active?!replying:control.paused || uploadBlocked());
+  $('send-btn').disabled = !identityCompatible || recovering || sending || nativeAnswering || stopping || amending || modelChanging || chatWorkspaceLoading || learningRestoring || (active?!replying:control.paused || uploadBlocked());
   $('upload-add').disabled = sending;
   $('upload-input').disabled = sending;
   const sendLabel = recovering ? '恢复记录中' : nativeAnswering?'正在回答…':replying?'回答 Hermes':busy ? '协作中' : pending ? '重试本次请求' : '发送消息';
@@ -520,7 +698,7 @@ function syncBusy() {
   $('control-status').textContent = control.paused ? '已暂停接单 · 当前工作继续，仍可查看与停止' : '正在接单';
   $('restore-confirm').disabled = busy || learningRestoring || !restoreCandidate;
   document.querySelectorAll('[data-restore-version]').forEach(button=>{button.disabled=busy || learningRestoring || button.dataset.restorable==='false';});
-  $('composer-hint').textContent = replying?'Hermes 正在等待回答 · Enter 回答 · Shift + Enter 换行':question?.kind==='approval'?'请使用上方权限按钮选择；输入文字保留为草稿':active ? `${jobLabel(active)} · 可以输入草稿，提问后在此回答 · 可停止工作` : recovering ? '正在核对历史和进行中的工作' : control.paused ? '已暂停接单，点击“恢复接单”后可提交新目标' : 'Enter 发送 · Shift + Enter 换行';
+  $('composer-hint').textContent = !identityCompatible?(identityChecked?'页面与服务不兼容，请刷新页面后再继续':'正在核验服务身份…'):replying?'Hermes 正在等待回答 · Enter 回答 · Shift + Enter 换行':question?.kind==='approval'?'请使用上方权限按钮选择；输入文字保留为草稿':active ? `${jobLabel(active)} · 可以输入草稿，提问后在此回答 · 可停止工作` : recovering ? '正在核对历史和进行中的工作' : control.paused ? '已暂停接单，点击“恢复接单”后可提交新目标' : 'Enter 发送 · Shift + Enter 换行';
   const draft=$('amend-message').value.trim();
   $('amend-confirm').disabled = recovering || sending || amending || modelChanging || stopping || control.paused || learningRestoring || !amendJobId || !draft || $('amend-message').value.length>30000;
   $('amend-confirm').textContent=amending?'正在等待旧工作清理…':'确认补充并建立新工作';
@@ -529,12 +707,23 @@ function syncBusy() {
   $('amend-stop').textContent=stopping?'正在停止…':'停止工作 / 取消待发纠正';
   $('amend-count').textContent=`${$('amend-message').value.length} / 30000${control.paused?' · 已暂停接单，暂不能提交':''}`;
 }
+function mergeCallChain(previous,incoming,workId) {
+  if(!incoming || typeof incoming!=='object' || Array.isArray(incoming) || incoming.controllerWorkId!==String(workId)) return previous;
+  if(previous && typeof previous==='object' && previous.controllerWorkId===incoming.controllerWorkId) {
+    const previousSequence=Number.isFinite(Number(previous.sequence)) ? Number(previous.sequence) : -1;
+    const incomingSequence=Number.isFinite(Number(incoming.sequence)) ? Number(incoming.sequence) : -1;
+    if(incomingSequence<previousSequence) return previous;
+  }
+  return incoming;
+}
 function mergeJob(incoming) {
   if (!incoming || !incoming.id) return;
   const previous = jobs.get(incoming.id);
   const events = new Map(list(previous?.events).map(event=>[event.eventId,event]));
   for (const event of list(incoming.events)) events.set(event.eventId,event);
+  const callChain=mergeCallChain(previous?.callChain,incoming.callChain,incoming.id);
   const job = {...previous,...incoming,events:[...events.values()].sort((a,b)=>Number(a.eventId)-Number(b.eventId))};
+  if(callChain)job.callChain=callChain;
   const end = job.events.findLast(event=>event.type==='job_end');
   if (end) job.status = end.status || 'succeeded';
   else if (job.events.some(event=>event.type==='error')) job.status = 'failed';
@@ -586,6 +775,7 @@ function renderConversation() {
     const errors = job.events.filter(event=>event.type==='error');
     const lastStatus = job.events.filter(event=>event.type==='status').at(-1);
     html += `<section class="job-conversation" aria-label="工作记录"><div class="msg user"><div class="bubble">${esc(job.message || '按原标准继续未完成任务')}</div></div><div class="job-heading"><span class="badge ${terminal(job) ? (job.status==='succeeded'?'good':job.status==='failed'?'failed':'bad') : 'running'}">${jobLabel(job)}</span>${job.startedAt?`<span>${esc(time(job.startedAt,true))}</span>`:''}</div>`;
+    if(job.callChain)html+=callChainHTML(job.callChain);
     if (list(job.attachments).length) html+=`<div class="job-uploads" aria-label="本次工作附件">${job.attachments.map(item=>`<button type="button" class="secondary-action" data-upload-preview="${esc(item.id)}">${icon('file')}${esc(item.name)} · 只读预览</button>`).join('')}</div>`;
     if (job.needsUser === true) html += `<p class="job-note needs-user">需要你处理${job.reason ? '：'+esc(job.reason) : ''}</p>`;
     else if (job.reason) html += `<p class="job-note">${esc(job.reason)}</p>`;
@@ -657,6 +847,7 @@ async function loadJobs() {
   finally { jobsLoading=false; jobsTimer=setTimeout(loadJobs,activeJob()?2000:5000); }
 }
 async function submitWork(message, retryRunId) {
+  if(!identityCompatible){showAction('页面与服务协议不兼容，请刷新页面后再提交。',true);return;}
   if (recovering || sending || amending || modelChanging || chatWorkspaceLoading || activeJob() || control.paused || learningRestoring) return;
   if (!retryRunId && uploadBlocked()) { showAction('请等待附件上传完成，或移除上传失败的附件后再发送。',true); return; }
   const attachments=retryRunId ? [] : selectedUploadIds();
@@ -681,6 +872,7 @@ async function send(event) {
   persistUploadDraft();
   const message = $('chat-input').value.trim() || (selectedUploads.length ? '请检查这些附件并说明内容与可完成的工作' : '');
   if(!message)return;
+  if(!identityCompatible){showAction('页面与服务协议不兼容，请刷新页面后再继续。输入内容已保留为草稿。',true);return;}
   const active=activeJob();
   if(active){
     const question=pendingNativeQuestion(active);
@@ -1124,7 +1316,7 @@ async function checkHealth() {
 }
 
 function autoGrow(input) { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight,180) + 'px'; }
-function openAgents() { setSidebar(false); $('agents-dialog').showModal(); }
+function openAgents() { setSidebar(false); $('agents-dialog').showModal(); loadCapabilities(); }
 
 window.addEventListener('DOMContentLoaded',() => {
   window.addEventListener('agis:discovery-submitted',event=>{
@@ -1268,7 +1460,10 @@ window.addEventListener('DOMContentLoaded',() => {
   $('amend-dialog').addEventListener('cancel',event=>{event.preventDefault();closeAmend();});
   $('artifact-close').onclick=closeArtifacts;
   $('artifact-dialog').addEventListener('cancel',event=>{event.preventDefault();closeArtifacts();});
-  $('reconnect').onclick = () => { loadState(); loadConversation(); };
+  $('reconnect').onclick = () => {
+    if(!identityCompatible){window.location.reload();return;}
+    loadState(); loadConversation();
+  };
   document.addEventListener('keydown',event => {
     if (event.key === 'Escape') { setSidebar(false); setInspector(false); for(const id of ['model-menu','attachment-menu','workspace-menu']) { if($(id).open){$(id).open=false;$(id).querySelector('summary')?.focus();} } }
   });
@@ -1284,8 +1479,10 @@ window.addEventListener('DOMContentLoaded',() => {
   $('chat-workspace-default').onclick=()=>changeChatWorkspace(null);
   loadChatWorkspace();
   loadControl();
+  checkServerIdentity();
   loadConversation();
   loadHealth();
   loadModelSettings();
+  loadCapabilities();
   loadState();
 });

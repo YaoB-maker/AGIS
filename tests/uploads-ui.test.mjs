@@ -24,6 +24,7 @@ function browser(storage = new Map()) {
   let respond=()=>[];
   const context=vm.createContext({document:{getElementById:get,createElement:()=>new Element(),querySelectorAll:()=>[],addEventListener:(k,v)=>documentListeners[k]=v,body:new Element()},window:{addEventListener:(k,v)=>windowListeners[k]=v,matchMedia:()=>({matches:false,addEventListener(){}})},AbortSignal,Intl,Date,Map,Set,console,crypto:{randomUUID:()=>`request-${calls.length}`},sessionStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},setTimeout:()=>1,clearTimeout(){},fetch:async(url,options={})=>{calls.push({url,options});const data=await respond(url,options);return {ok:!data?.httpError,status:data?.httpError||200,json:async()=>data};}});
   vm.runInContext(fs.readFileSync(new URL('../src/web/app.js',import.meta.url),'utf8'),context);
+  vm.runInContext('identityCompatible=true',context);
   return {get,calls,storage,documentListeners,windowListeners,run:code=>vm.runInContext(code,context),respond:fn=>respond=fn};
 }
 const attachment={id:'u1',name:'资料.md',size:12,type:'text',relativePath:'.agis/uploads/u1/original.md',textAvailable:true,extractionStatus:'text_ready'};

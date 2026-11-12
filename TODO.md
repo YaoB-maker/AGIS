@@ -110,14 +110,14 @@
   结果: PASS
   证据: docs/reviews/2026-11-12-independent-verification-validation.md
 
-- [ ] T-112 展示Hermes到Agent的完整调用链
+- [x] T-112 展示Hermes到Agent的完整调用链
   类型: 开发
   依赖: T-109, T-110, T-111
   文件: src/web/, README.md, docs/, desktop/
   验收: HD-10；FR-01/12/13/14；R-09关闭，回合/执行/验收/采用状态分离
   验证: 模式能力接口、只读巡检、键盘/窄屏/低高度与桌面身份冒烟
-  结果: 未执行
-  证据: 待生成
+  结果: PASS
+  证据: docs/reviews/2026-11-12-call-chain-validation.md
 
 - [ ] T-113 完成本地闭环、故障矩阵和独立审查
   类型: 验收

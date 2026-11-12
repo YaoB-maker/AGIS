@@ -122,3 +122,13 @@
 - waiting中的adoption intent会阻止edit/plan/stop等改写，避免清掉原对账链；只允许原请求继续采用。
 - 定向143/143通过；最终npm test 676/676通过，0失败/取消/跳过，97.348秒。证据docs/reviews/2026-11-12-independent-verification-validation.md。
 - 未调用真实模型、未修改/启用Hermes配置、未做真实OS崩溃或Windows重启；真实适配器严格身份接线和原会话闭环仍待T-114，下一T-112。
+
+## 2026-11-12 — T-112 完整调用链
+
+- 新增原生回合、派发、Agent执行、独立验收和成果采用五层只读视图；各层状态直接使用结构字段，执行成功不会自动显示验收通过，验收通过也不会自动显示已采用。
+- 新增 `/api/call-chain/:id` 与 `/api/capabilities`；工作列表、会话、详情、停止、恢复和补充响应均携带调用链。普通聊天不伪批次，查询失败显示 unavailable，公开批次不暴露 owner、requestKey、inputHash 和完整 contract。
+- 页面显示批次、任务、原生调用/会话 ID、进程退出、结果、manifest、采用请求和证据引用；支持窄屏、低高度、键盘可达结构和旧 sequence 拒绝。
+- identity增加协议、应用版本、构建、工作台根目录与启动实例；页面、Windows启动器和CLI在身份变化时拒绝复用或写入，旧页面明确要求刷新。
+- 代码审查发现身份核验返回前存在短暂提交窗口，先补失败回归，再将初始状态改为未核验，校验成功后才开放写操作；所有既有浏览器夹具显式区分已核验测试态。
+- 最终npm test 694/694通过，0失败/取消/跳过，100.006秒；定向UI、Chat Workspace、Uploads UI和Discovery HTTP均通过。证据docs/reviews/2026-11-12-call-chain-validation.md。
+- 未调用真实模型、未启用Hermes工具、未做完整WebView2交互或Windows重启；真实闭环与OS稳定性分别留T-114/T-115，下一T-113。

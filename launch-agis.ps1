@@ -25,8 +25,17 @@ function Test-AgisIdentity([string]$Url, [string]$ExpectedWorkspace) {
         $identity = $response.Content | ConvertFrom-Json
         return $identity.app -ceq 'agis' -and
             $identity.version -eq 1 -and
+            $identity.protocolVersion -eq 1 -and
+            -not [string]::IsNullOrWhiteSpace([string]$identity.appVersion) -and
+            -not [string]::IsNullOrWhiteSpace([string]$identity.buildId) -and
+            -not [string]::IsNullOrWhiteSpace([string]$identity.startupInstance) -and
             [string]::Equals(
                 (Get-CanonicalPath ([string]$identity.workspace)),
+                (Get-CanonicalPath $ExpectedWorkspace),
+                [StringComparison]::OrdinalIgnoreCase
+            ) -and
+            [string]::Equals(
+                (Get-CanonicalPath ([string]$identity.workbenchRoot)),
                 (Get-CanonicalPath $ExpectedWorkspace),
                 [StringComparison]::OrdinalIgnoreCase
             )
@@ -108,7 +117,7 @@ try {
     $url = "http://127.0.0.1:$Port"
     $ownedPid = 0
     if (Test-LocalPort $Port) {
-        if (-not (Test-AgisIdentity $url $projectRoot)) { throw "Port $Port is occupied; GET /api/identity did not confirm app=agis, version=1 and workspace=$projectRoot. Use -Port or stop the other application." }
+        if (-not (Test-AgisIdentity $url $projectRoot)) { throw "Port $Port is occupied; GET /api/identity did not confirm a compatible app=agis identity, protocol=1, build metadata and workspace=$projectRoot. Use -Port or stop the other application." }
         Write-Host "Reusing AGIS: $url"
     } else {
         $logDir = Join-Path $projectRoot '.agis'
@@ -130,7 +139,7 @@ try {
             # Stop only the process created by this invocation, never an existing listener.
             $service.Refresh()
             if (-not $service.HasExited) { Stop-Process -Id $service.Id -ErrorAction SilentlyContinue }
-            throw "AGIS did not become ready (app=agis, version=1 and workspace=$projectRoot required). Logs: $outLog ; $errLog"
+            throw "AGIS did not become ready (compatible app=agis identity, protocol=1, build metadata and workspace=$projectRoot required). Logs: $outLog ; $errLog"
         }
         $service.Refresh()
         if (-not $service.HasExited) {

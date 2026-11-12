@@ -1,6 +1,6 @@
 # AGIS 项目状态卡
 
-- 当前阶段：T-111独立验收与采用对账完成，准备T-112完整调用链界面；未启用真实Hermes工具。
+- 当前阶段：T-112完整调用链、能力目录和个人身份门禁完成，准备T-113本地闭环、故障矩阵与综合验收；未启用真实Hermes工具。
 - 用户来源：2026-11-12明确Hermes分配任务、AGIS连接已有Agent并派发回传，要求重规划实施计划和任务清单。
 - 项目根目录：当前 AGIS 仓库。
 - 基线提交：cba89e3c503c534aa7574b9a43311ba02242819d。
@@ -8,12 +8,12 @@
 - 规则：AGENTS.md；SHA256 37AD45603C473C9BC2F9B89967079F72C8CF9633B72CC8D7EC105FB0F761038A。
 - 需求基线：[架构修订v0.2](docs/superpowers/specs/2026-11-12-hermes-dispatch-design.md)优先；[原需求](docs/AGIS-开发需求文档-2026-11-11.md)未调整FR保留；[复审报告](docs/reviews/AGIS-项目复审与开发建议-2026-11-11.md)。
 - 实施计划：[Hermes主控/AGIS分发](docs/superpowers/plans/2026-11-12-hermes-dispatch.md)；旧可靠交付顺序已替代。
-- 当前任务：T-102至T-111已完成本地开发验收；下一任务T-112，根目录TODO是唯一开发状态源，旧编号不用于新实现。
+- 当前任务：T-102至T-112已完成本地开发验收；下一任务T-113，根目录TODO是唯一开发状态源，旧编号不用于新实现。
 - 技术栈：Node.js ESM、Python Hermes bridge、WebView2；不增加运行时依赖。
 - 如何运行：node agis.mjs web --no-open；启动服务和真实模型验证不属于当前基线检查。
-- 如何测试：npm test；当前完整676通过、0失败/取消/跳过，97.348秒；T-111定向143通过。
-- 最近完成：T-111在identity/session验收、阶段及最终目标验收前后统一取证；验收器修改业务文件不能签发pass。严格identity在有主机证明时绑定实际invocationId，缺少证明writer=0。交付绑定成果hash、manifestHash与contractRevision；采用持久化原requestId并覆盖源写入后目标未保存、目标已保存writer未释放、writer已释放父租约未关闭三个崩溃窗口，对账未清时阻止编辑、重规划或停止。
-- 下一步：T-112展示原Hermes会话到批次、执行Agent、独立验收与采用的完整调用链，分离各层状态并补齐桌面/窄屏冒烟。
+- 如何测试：npm test；当前完整694通过、0失败/取消/跳过，100.006秒；T-112定向UI 19通过。
+- 最近完成：T-112把Hermes回合、AGIS派发、Agent执行、独立验收和成果采用拆成五个结构化状态层；新增只读调用链证据、统一能力目录、身份构建/启动实例门禁、窄屏和低高度结构。普通聊天不伪造批次，派发查询失败显示unavailable，公开批次不暴露owner/requestKey/inputHash/完整contract。代码审查发现并修复身份核验返回前短暂可写的启动竞态。
+- 下一步：T-113执行本地闭环、100次合成故障、至少100事件和无模型API延迟、容量边界、Node最低版本、迁移失败/回退、Python协议复验和独立代码审查。
 - 待核验：Hermes工具/MCP加载和回执方式，Agent原生身份/取消能力；真实工具启用、模型预算、目录及OS重启窗口另列。
 - 最新授权：用户要求先推送计划再开始工作；计划已推送22339dd。用户新增授权：每阶段测试复核通过后自动提交推送、汇报并连续开发；不据此扩大真实模型预算或修改Hermes配置。
 - 最后更新：2026-11-12，Codex。
@@ -55,3 +55,13 @@
 - 采用意图在源写入前持久化，并覆盖源写入后目标未保存、目标已保存writer未释放、writer已释放父租约未关闭三个崩溃窗口；原requestId、成果hash和workspace证明缺一不可。unknown/applying期间阻止改写目标以保留原对账链。
 - 定向143/143通过；最终npm test 676/676通过，0失败/取消/跳过，97.348秒。证据docs/reviews/2026-11-12-independent-verification-validation.md。
 - 未调用真实模型、未修改或启用Hermes配置、未做OS级进程或Windows重启；严格identity能力的真实适配器接线仍待T-114，下一T-112。
+
+## 2026-11-12 — T-112完整调用链完成
+
+- 原生回合、派发批次、Agent执行、独立验收和成果采用成为五个独立结构状态；原生 succeeds、Agent ok 与 dispatch succeeded 均不会自动变成验收 pass 或 adopted。
+- 新增只读 `/api/call-chain/:id` 和统一 `/api/capabilities`；jobs、conversation、工作详情、停止、恢复和补充响应携带 callChain。普通聊天显示未记录派发，查询失败显示 unavailable。
+- 调用链公开视图按服务端父工作归属关联，移除 owner、requestKey、inputHash 与完整 contract；外部文本统一转义，旧 sequence 不能覆盖新证据。
+- 身份接口增加协议、应用版本、构建、工作台根目录和启动实例；页面与服务构建变化时禁止写入并要求刷新，Windows/CLI启动器只在完整身份匹配时复用端口。
+- 审查发现页面在身份响应前存在短暂写入口，新增失败回归后将初始状态改为未核验，成功校验后才开放发送。受影响浏览器夹具改为显式模拟已核验身份。
+- 定向UI 19/19，Chat Workspace 12/12、Uploads UI 10/10、Discovery HTTP 3/3；最终npm test 694/694通过，0失败/取消/跳过，100.006秒。
+- 未调用真实模型、未启用Hermes工具、未做完整交互式WebView2或Windows重启；真实两Agent闭环留T-114，故障/容量/兼容矩阵留T-113。

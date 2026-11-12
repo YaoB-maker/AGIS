@@ -7,9 +7,19 @@
 
 当前网页已接入 Hermes 主 Agent：负责对话、规划和基于验收的经验复盘，AGIS 保留执行与独立验收。Windows 双击 `launch-desktop.cmd` 进入原生客户端，或运行 `node agis.mjs web --no-open` 只启动网页服务。详见 [日常工作台：启动与零成本演示](docs/daily-workspace.md) 和 [Hermes 主控说明](docs/hermes-main-agent.md)。下文保留基础管线与命令行用法。
 
-首次配置参考 `.env.example`，将需要的配置填入 `.env.local`，保留已有凭证。Windows 入口检查 Node ≥ 20 与 Hermes 路径，隐藏启动后台服务并打开窗口。端口已占用时，必须 GET `/api/identity` 确认 `app=agis` 才复用，否则明确失败；旧版本无身份接口也不会复用。换端口可运行 `.\launch-agis.ps1 -Port 5181`。
+首次配置参考 `.env.example`，将需要的配置填入 `.env.local`，保留已有凭证。Windows 入口检查 Node ≥ 20 与 Hermes 路径，隐藏启动后台服务并打开窗口。端口已占用时，必须 GET `/api/identity` 确认 `app=agis`、兼容协议、版本与构建标识、启动实例、工作区和工作台根目录后才复用，否则明确失败；旧版本缺少这些字段也不会复用。换端口可运行 `.\launch-agis.ps1 -Port 5181`。
 
 模型接力只处理明确分类为余额或额度耗尽的失败。主机按冻结的“积分 → 订阅 → 免费 → 现金余额 → 按量 → 未知”顺序选择候选，每个角色最多接力一次。认证、网络、超时和验收异常不会触发接力。`node agis.mjs doctor` 和网页设置只读取库存；实际模型调用必须由用户明确触发，且本仓库的自动化测试不代表真实付费调用已经通过。
+
+## Hermes 到 Agent 的调用链
+
+网页中的每条工作会在对话记录下展示结构化调用链。状态按五个独立字段读取：Hermes 原生回合、AGIS 派发批次、Agent 执行、独立验收和成果采用。原生回合完成只显示“Hermes 回合完成”；执行 Agent 完成只显示“Agent 已执行”；没有显式验收记录时显示“待独立验收”或“未记录”，不会被自然语言中的“完成”“通过”提升为验收 `pass`。只有显式采用回执才显示“已采用”。
+
+`GET /api/jobs`、`GET /api/conversation`、`GET /api/jobs/:id` 以及工作停止、恢复和补充操作会返回 `callChain`。只读证据入口是 `GET /api/call-chain/:id`，查询按服务端保存的父工作归属关联，不接受浏览器传入其他归属。普通聊天没有 AGIS 工具派发时显示 `not_recorded`，不会伪造批次；派发存储查询失败时显示 `unavailable`。原生主对话保持 `deadline=null`，表示 AGIS 不设置外层总时限；Hermes 内部模型调用数和费用仍为未知，不能据此推算“无限预算”或实际成本。
+
+运行模式、操作与限制统一由 `GET /api/capabilities` 返回，并在“执行器与能力”面板显示。当前提供 `native_chat`、`legacy_pipeline` 和 `project_goal` 的能力差异；服务实际未启用的操作会明确列出原因。巡检扫描只读取现有结构化记录，扫描模型调用为 0，且不会自动派发业务任务；提交建议仍需预览和明确确认。经验文件只读，候选经验不等同于已验证方法，自动派发关闭，恢复需要明确确认。
+
+`GET /api/identity` 同时返回兼容字段 `app`、`version`、`workspace`，以及 `protocolVersion`、`appVersion`、`buildId`、`workbenchRoot` 和 `startupInstance`。启动器只在应用、工作区和身份核验通过后复用端口。调用链、能力面板和身份契约已有本地协议与 UI 回归证据；真实原 Hermes 会话调用同一工具并完成双 Agent 闭环仍属于后续真实闭环验收，不以本 README 或离线测试宣称已经通过。
 
 > 一个主 agent 接需求、拆活、派出去、验收、汇总的最小实现。
 > 零运行时依赖，只用 Node 自带模块（Node ≥ 20，ESM）。

@@ -239,6 +239,24 @@ export function createDispatchService({cwd,adapters=ADAPTERS,executeTask=execute
       queue();return {accepted:true,...view(batch)};
     },
     get(context,id,{after=0}={}){return view(owned(context,id),after);},
+    listByController(controllerWorkId){
+      gate();
+      if(typeof controllerWorkId!=='string'||!/^[a-zA-Z0-9_-]{1,150}$/.test(controllerWorkId))throw dispatchError('invalid_request','A valid controller work ID is required');
+      return Object.values(state.batches)
+        .filter(batch=>batch.owner.controllerWorkId===controllerWorkId)
+        .sort((left,right)=>String(left.createdAt).localeCompare(String(right.createdAt)))
+        .map(batch=>{
+          const snapshot=view(batch);
+          if(!snapshot.contractRef&&batch.contract){
+            snapshot.contractRef={kind:'dispatch_state_contract',batchId:batch.batchId,sha256:digest(batch.contract),byteLength:bytes(batch.contract)};
+          }
+          delete snapshot.contract;
+          delete snapshot.owner;
+          delete snapshot.requestKey;
+          delete snapshot.inputHash;
+          return snapshot;
+        });
+    },
     async wait(context,id,options={}){
       const {after=0,timeoutMs=1000}=options;
       if(!Number.isSafeInteger(timeoutMs)||timeoutMs<0||timeoutMs>30000)throw dispatchError('invalid_request','Wait must be between 0 and 30000 ms');

@@ -38,6 +38,19 @@ function temp(t) {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
+function identityFixture(overrides = {}) {
+  return {
+    app: 'agis',
+    version: 1,
+    protocolVersion: 1,
+    appVersion: '0.1.0',
+    buildId: 'source-test',
+    workspace: root,
+    workbenchRoot: root,
+    startupInstance: 'startup-test',
+    ...overrides,
+  };
+}
 
 test('web reuses only a GET identity response identifying agis, then exits', async t => {
   let requests = 0;
@@ -46,7 +59,7 @@ test('web reuses only a GET identity response identifying agis, then exits', asy
     assert.equal(req.url, '/api/identity');
     requests++;
     res.setHeader('Content-Type', 'application/json');
-    res.end(JSON.stringify({ app: 'agis' }));
+    res.end(JSON.stringify(identityFixture()));
   });
   const result = await run([cli, 'web', '--port', String(port), '--no-open']);
   assert.equal(result.code, 0, result.stderr);
@@ -86,7 +99,7 @@ test('Windows launcher starts hidden service in a spaced path, reuses it, and re
     assert.match(conflict.stderr, /occupied.*app=agis/);
     const wrongWorkspacePort = await fixture(t, (req, res) => {
       res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({ app: 'agis', version: 1, workspace: path.join(dir, 'other-workspace') }));
+      res.end(JSON.stringify(identityFixture({workspace:path.join(dir, 'other-workspace'),workbenchRoot:dir})));
     });
     const wrongWorkspace = await run([...args.slice(0, -1), String(wrongWorkspacePort)], { bin: 'powershell.exe', env });
     assert.notEqual(wrongWorkspace.code, 0);
@@ -104,6 +117,7 @@ for (const [name, status, body] of [
   ['HTML', 200, '<html>AGIS</html>'],
   ['failed identity', 404, '{"app":"agis"}'],
   ['redirect', 302, '{"app":"agis"}'],
+  ['legacy identity', 200, JSON.stringify({app:'agis',version:1,workspace:root,workbenchRoot:root})],
 ]) {
   test(`web rejects occupied port: ${name}`, async t => {
     const port = await fixture(t, (req, res) => { res.writeHead(status); res.end(body); });

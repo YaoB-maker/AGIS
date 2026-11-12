@@ -89,8 +89,22 @@ async function webCmd() {
         const response = await fetch(`${url}/api/identity`, { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(2000) });
         if (response.ok) identity = await response.json();
       } catch { /* 失败、重定向和非 JSON 都不能确认服务身份。 */ }
-      if (identity?.app !== 'agis') throw new Error(`端口 ${port} 已被占用，GET /api/identity 未确认 app=agis；请关闭占用程序或使用 --port 指定其他端口`);
-      console.log(`端口 ${port} 已确认 AGIS，复用现有服务：${url}`);
+      const expectedRoot=path.resolve(process.cwd());
+      const sameRoot=value=>{
+        if(typeof value!=='string'||!value)return false;
+        const actual=path.resolve(value);
+        return process.platform==='win32'?actual.toLowerCase()===expectedRoot.toLowerCase():actual===expectedRoot;
+      };
+      const valid=identity?.app==='agis'
+        && identity?.version===1
+        && identity?.protocolVersion===1
+        && typeof identity.appVersion==='string' && Boolean(identity.appVersion)
+        && typeof identity.buildId==='string' && Boolean(identity.buildId)
+        && typeof identity.startupInstance==='string' && Boolean(identity.startupInstance)
+        && sameRoot(identity.workspace)
+        && sameRoot(identity.workbenchRoot);
+      if (!valid) throw new Error(`端口 ${port} 已被占用，GET /api/identity 未确认兼容的 app=agis 身份、协议、构建、启动实例与工作台根目录；请关闭占用程序或使用 --port 指定其他端口`);
+      console.log(`端口 ${port} 已确认兼容的 AGIS 身份，复用现有服务：${url}`);
       if (!has("no-open")) openWindow(url);
       return;
     } else {

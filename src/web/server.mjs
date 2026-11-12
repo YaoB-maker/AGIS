@@ -28,10 +28,41 @@ import { collectModelInventory } from '../model-inventory.mjs';
 import {createRequestTrust} from './request-trust.mjs';
 import {createDispatchApi} from './dispatch-api.mjs';
 import {redactDiagnostics} from '../diagnostics.mjs';
+import {buildCallChainView} from '../call-chain.mjs';
+import {workspaceCapabilities} from './capabilities.mjs';
 
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const APP_JS = path.join(HERE, "app.js");
+const PACKAGE_FILE = path.join(HERE, '..', '..', 'package.json');
+const APP_VERSION = (() => {
+  try {
+    const value = JSON.parse(fs.readFileSync(PACKAGE_FILE, 'utf8')).version;
+    return typeof value === 'string' && value ? value : '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
+})();
+const BUILD_ID = (() => {
+  const override = process.env.AGIS_BUILD_ID;
+  if (typeof override === 'string' && override.trim()) return override.trim().slice(0, 200);
+  try {
+    const digest=crypto.createHash('sha256');
+    for(const file of [
+      PACKAGE_FILE,
+      fileURLToPath(import.meta.url),
+      APP_JS,
+      path.join(HERE,'ui.mjs'),
+      path.join(HERE,'styles.mjs'),
+      path.join(HERE,'capabilities.mjs'),
+    ]) {
+      digest.update(path.basename(file)).update('\0').update(fs.readFileSync(file)).update('\0');
+    }
+    return 'source-' + digest.digest('hex').slice(0, 16);
+  } catch {
+    return 'source-unknown';
+  }
+})();
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -54,6 +85,20 @@ export function startServer({ port = 5180, host = "127.0.0.1", cwd = process.cwd
   let projects,projectsError;
   let restoring = false;
   const nativeHermes=createAgent===createChat && mainAgentInfo().id==='hermes';
+  const startupInstance=crypto.randomUUID();
+  const dispatchService=dispatchOptions.service;
+  const callChainFor=job=>{
+    let batches=[];
+    let dispatchLookup={available:true};
+    if(dispatchService&&typeof dispatchService.listByController!=='function'){
+      dispatchLookup={available:false,reason:'dispatch_service_query_unavailable'};
+    }else if(dispatchService){
+      try{batches=dispatchService.listByController(job.id);}
+      catch(error){dispatchLookup={available:false,reason:redactDiagnostics(error?.message||error||'dispatch_query_failed').slice(0,1000)};}
+    }
+    return buildCallChainView({job,batches,dispatchLookup});
+  };
+  const jobView=job=>job?{...job,callChain:callChainFor(job)}:job;
   const submit = input => { if(projectsError)throw new Error('项目管理状态无法核验，已暂停写任务，请先修复项目管理记录');if (restoring) throw new Error('经验版本正在恢复，请稍后提交新工作'); if(projects?.projectBusy('default'))throw new Error('当前项目的长期目标正在执行，请等待或暂停目标');const job=jobs.submit(input);projects?.notifyIdle();return job; };
   const chat = {accept:(message,options={})=>submit({message,requestId:options.requestId||crypto.randomUUID(),attachments:options.attachments||[]}),handle: async (message,emit,options={}) => {const job=options.job||chat.accept(message,options);let after=0;while(true){for(const event of jobs.events(job.id,after)){emit(event);after=event.eventId;}if(job.finishedAt)break;await new Promise(r=>setTimeout(r,100));}}};
 
@@ -88,6 +133,14 @@ export function startServer({ port = 5180, host = "127.0.0.1", cwd = process.cwd
       if(url.pathname==='/api/policy') {
         if(req.method!=='GET')return json(405,{error:'仅支持 GET'});
         return json(200,nativeHermes?nativePolicySnapshot():await policySnapshot());
+      }
+      if(url.pathname==='/api/capabilities') {
+        if(req.method!=='GET')return json(405,{error:'仅支持 GET'});
+        return json(200,workspaceCapabilities({
+          nativeHermes,
+          dispatchEnabled:Boolean(dispatchService&&dispatchOptions.nativeBindings),
+          projectAvailable:Boolean(projects&&!projectsError),
+        }));
       }
       if(url.pathname==='/api/control') {
         if(req.method==='GET')return json(200,jobs.control());
@@ -138,12 +191,12 @@ export function startServer({ port = 5180, host = "127.0.0.1", cwd = process.cwd
         return json(200,publicInventory(inventory));
       }
       const amendRoute=url.pathname.match(/^\/api\/jobs\/([a-z0-9-]+)\/amend$/);
-      if(amendRoute&&req.method==='POST'){if(restoring)return json(409,{error:'经验正在恢复'});let body;try{body=JSON.parse(await readBody(req));}catch{return json(400,{error:'请求必须为JSON'});}try{return json(202,await jobs.amend(amendRoute[1],body));}catch(error){return json(409,{error:error.message});}}
+      if(amendRoute&&req.method==='POST'){if(restoring)return json(409,{error:'经验正在恢复'});let body;try{body=JSON.parse(await readBody(req));}catch{return json(400,{error:'请求必须为JSON'});}try{return json(202,jobView(await jobs.amend(amendRoute[1],body)));}catch(error){return json(409,{error:error.message});}}
       const artifactStatusRoute=url.pathname.match(/^\/api\/run\/([A-Za-z0-9._-]+)\/artifact-status$/);
       if(artifactStatusRoute){if(req.method!=='GET')return json(405,{error:'仅支持 GET'});return json(200,describeArtifactAvailability(cwd,artifactStatusRoute[1]));}
       const artifactRoute=url.pathname.match(/^\/api\/run\/([A-Za-z0-9._-]+)\/(artifacts|artifact)$/);
       if(artifactRoute){if(req.method!=='GET')return json(405,{error:'仅支持GET'});try{if(artifactRoute[2]==='artifacts')return json(200,listArtifacts(cwd,artifactRoute[1]));const file=readArtifact(cwd,artifactRoute[1],url.searchParams.get('path'));if(file.kind==='image'){res.writeHead(200,{'Content-Type':file.mime,'X-Content-Type-Options':'nosniff','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'"});return res.end(file.content);}return json(200,file);}catch(error){return json(error.statusCode||404,{error:error.message});}}
-      if(url.pathname==='/api/identity')return json(200,{app:'agis',version:1,workspace:path.resolve(cwd)});
+      if(url.pathname==='/api/identity')return json(200,{app:'agis',version:1,protocolVersion:1,appVersion:APP_VERSION,buildId:BUILD_ID,workspace:path.resolve(cwd),workbenchRoot:path.resolve(cwd),startupInstance});
       if(url.pathname==='/api/chat-workspace'||url.pathname==='/api/chat-workspace/pick'){
         if(req.method==='GET'&&url.pathname==='/api/chat-workspace')return json(200,workspaceState(cwd));
         if(req.method!=='POST')return json(405,{error:'仅支持 GET 或 POST'});
@@ -182,15 +235,22 @@ export function startServer({ port = 5180, host = "127.0.0.1", cwd = process.cwd
       }
       if(url.pathname==='/api/health/check'&&req.method==='POST'){if(nativeHermes)return json(409,{error:'原生 Hermes 使用其现有配置，此处不调用另一套 API 测试'});return json(200,await testConnection(cwd));}
       if(url.pathname==='/api/health')return json(200,modelHealth(cwd));
-      if(url.pathname==='/api/conversation') {let legacy=[];try{legacy=JSON.parse(fs.readFileSync(path.join(cwd,'.agis/conversation-legacy.json'),'utf8'));}catch{}return json(200,{legacy,jobs:jobs.list()});}
-      if(url.pathname==='/api/jobs') {if(req.method==='POST'){let body;try{body=JSON.parse(await readBody(req));}catch{return json(400,{error:'请求必须为 JSON 对象'});}try{return json(202,submit(body));}catch(e){return json(409,{error:e.message});}}return json(200,jobs.list());}
+      if(url.pathname==='/api/conversation') {let legacy=[];try{legacy=JSON.parse(fs.readFileSync(path.join(cwd,'.agis/conversation-legacy.json'),'utf8'));}catch{}return json(200,{legacy,jobs:jobs.list().map(jobView)});}
+      if(url.pathname==='/api/jobs') {if(req.method==='POST'){let body;try{body=JSON.parse(await readBody(req));}catch{return json(400,{error:'请求必须为 JSON 对象'});}try{return json(202,jobView(submit(body)));}catch(e){return json(409,{error:e.message});}}return json(200,jobs.list().map(jobView));}
+      const callChainRoute=url.pathname.match(/^\/api\/call-chain\/([a-zA-Z0-9_-]{1,150})$/);
+      if(callChainRoute){
+        if(req.method!=='GET')return json(405,{error:'仅支持 GET'});
+        const job=jobs.get(callChainRoute[1]);
+        if(!job)return json(404,{error:'工作不存在'});
+        return json(200,jobView(job).callChain);
+      }
       const jobRoute=url.pathname.match(/^\/api\/jobs\/([a-z0-9-]+)(?:\/(events|stop|reconcile))?$/);
       if(jobRoute){const job=jobs.get(jobRoute[1]);if(!job)return json(404,{error:'工作不存在'});if(jobRoute[2]==='reconcile'){
         if(req.method!=='POST')return json(405,{error:'仅支持 POST'});
         const raw=await readBody(req),body=raw?JSON.parse(raw):{};
         if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length)return json(400,{error:'恢复证明仅由主机读取，不接受请求参数'});
-        return json(200,await jobs.reconcile(job.id));
-      }if(jobRoute[2]==='stop'&&req.method==='POST')return json(200,await jobs.stop(job.id));if(jobRoute[2]==='events'){let after=Number(url.searchParams.get('after'))||0;res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-cache'});let closed=false;res.on('close',()=>closed=true);while(!closed){for(const e of jobs.events(job.id,after)){res.write(`id: ${e.eventId}\ndata: ${JSON.stringify(e)}\n\n`);after=e.eventId;}if(job.finishedAt)break;await new Promise(r=>setTimeout(r,200));}return res.end();}return json(200,job);}
+        return json(200,jobView(await jobs.reconcile(job.id)));
+      }if(jobRoute[2]==='stop'&&req.method==='POST')return json(200,jobView(await jobs.stop(job.id)));if(jobRoute[2]==='events'){let after=Number(url.searchParams.get('after'))||0;res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-cache'});let closed=false;res.on('close',()=>closed=true);while(!closed){for(const e of jobs.events(job.id,after)){res.write(`id: ${e.eventId}\ndata: ${JSON.stringify(e)}\n\n`);after=e.eventId;}if(job.finishedAt)break;await new Promise(r=>setTimeout(r,200));}return res.end();}return json(200,jobView(job));}
       const retryRoute=url.pathname.match(/^\/api\/run\/([A-Za-z0-9._-]+)\/(retry-preview|retry|learning)$/);
       if(retryRoute){const id=retryRoute[1];if(retryRoute[2]==='retry-preview')return json(200,prepareRetry(cwd,id));if(retryRoute[2]==='retry'&&req.method==='POST'){const body=JSON.parse(await readBody(req));try{return json(202,submit({message:'按原标准继续未完成任务',retryRunId:id,requestId:body.requestId}));}catch(error){return json(409,{error:error.message});}}if(retryRoute[2]==='learning'){const data=runDetail(id,cwd);if(!data)return json(404,{error:'运行不存在'});const home=buildHermesInvocation({cwd}).home;const files=(data.learning?.changedFiles||[]).filter(f=>/^(memories|skills)\//.test(f)&&!f.split(/[\\/]/).includes('..')).map(f=>{try{const file=path.resolve(home,f);const real=fs.realpathSync(file);if(!real.startsWith(fs.realpathSync(home)+path.sep))return null;return {path:f,content:fs.readFileSync(file,'utf8').slice(0,50000)};}catch{return null;}}).filter(Boolean);return json(200,{...data.learning,files});}}
       if (url.pathname === "/" || url.pathname === "/index.html") {

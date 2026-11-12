@@ -2,9 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import {workspaceCapabilities} from '../src/web/capabilities.mjs';
+import {PAGE} from '../src/web/ui.mjs';
+import {STYLES} from '../src/web/styles.mjs';
 
 // Execute the actual browser script; isolate only the browser/network boundary.
-function browser() {
+function browser({identityReady=true}={}) {
   class Element {
     constructor() { this.innerHTML=''; this.textContent=''; this.value=''; this.hidden=false; this.disabled=false; this.dataset={}; this.style={}; this.children=[]; this.scrollTop=0; this.scrollHeight=0; this.clientHeight=600; this.classList={toggle(){},contains(){return false;}}; }
     querySelector() { return this.span ||= new Element(); }
@@ -23,6 +26,7 @@ function browser() {
   }
   const context=vm.createContext({document:{getElementById:get,createElement:()=>new Element(),querySelectorAll:()=>[],addEventListener(){},body:new Element(),hidden:false},window:{addEventListener(){},matchMedia:()=>({matches:false,addEventListener(){}})},EventSource:Source,AbortSignal,Intl,Date,Map,Set,console,crypto:{randomUUID:()=>`request-${calls.length}`},sessionStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},setTimeout:()=>1,clearTimeout(){},fetch:async(url,options={})=>{calls.push({url,options});const data=await respond(url,options);return {ok:true,status:200,json:async()=>data};}});
   vm.runInContext(fs.readFileSync(new URL('../src/web/app.js',import.meta.url),'utf8'),context);
+  if(identityReady)vm.runInContext('identityCompatible=true',context);
   return {get,calls,sources,storage,run:code=>vm.runInContext(code,context),respond:fn=>{respond=fn;}};
 }
 
@@ -108,6 +112,128 @@ test('error 和 job_end 都结束忙碌；中断运行不能显示成功',()=>{
   b.run(`receiveEvent('a',{eventId:2,type:'job_end',status:'failed'})`);
   assert.equal(b.get('stop-btn').hidden,true);
   assert.equal(b.run(`runStatus({status:'interrupted',finishedAt:'2026-11-09'}).label`),'已中断');
+});
+
+test('原生回合、派发、执行、验收和采用以结构化调用链分别展示',()=>{
+  const b=browser();
+  b.run(`mergeJob({
+    id:'job-1',message:'执行已批准的任务',status:'succeeded',phase:'succeeded',deadline:null,nativeMode:true,
+    events:[{eventId:1,type:'native_session',sessionId:'hermes-session-1',model:'hermes-model',cwd:'D:\\\\work'}],
+    callChain:{
+      version:1,controllerWorkId:'job-1',sequence:9,
+      round:{mode:'native_chat',status:'succeeded',phase:'succeeded',terminal:true,budget:{kind:'external_unknown',outerDeadline:'none',cost:{status:'unknown'}},native:{sessionId:'hermes-session-1',model:'hermes-model',cwd:'D:\\\\work'},evidence:{jobRecord:'/api/jobs/job-1'}},
+      dispatch:{recorded:true,lookupStatus:'recorded',status:'succeeded',reason:null,batches:[{
+        batchId:'batch-1',status:'succeeded',verificationStatus:'not_verified',
+        tasks:[{id:'task-1',role:'execute',adapterId:'codex',status:'succeeded',result:{status:'ok',summary:'执行完成',commands:['npm test'],changedFiles:['src/app.mjs']},invocation:{id:'invocation-1',adapterId:'codex',nativeSessionId:'codex-session-1',pid:4242,processExited:true,treeExitConfirmed:true},resultRef:{kind:'dispatch_state_result',sha256:'a'.repeat(64),byteLength:321}}],
+        evidenceRefs:[{kind:'dispatch_state_contract',batchId:'batch-1',sha256:'b'.repeat(64),byteLength:100}]
+      }]},
+      verification:{status:'not_verified',reason:'等待独立验收'},
+      adoption:{status:'not_recorded',reason:'尚未采用'},
+      stages:[
+        {id:'native_round',status:'succeeded',source:'job'},
+        {id:'dispatch',status:'succeeded',source:'dispatch'},
+        {id:'agent_execution',status:'succeeded',source:'dispatch.task'},
+        {id:'verification',status:'not_verified',source:'dispatch.verificationStatus'},
+        {id:'adoption',status:'not_recorded',source:'dispatch.adoption'},
+      ],
+      limitations:['原生回合完成状态不等同于独立验收。','费用未知。']
+    }
+  })`);
+  const html=b.get('chat-log').innerHTML;
+  assert.match(html,/Hermes 回合完成/);
+  assert.doesNotMatch(html,/badge good">独立验收通过/);
+  assert.match(html,/data-chain-stage="verification"[\s\S]*?待独立验收/);
+  assert.match(html,/data-chain-stage="adoption"[\s\S]*?未记录/);
+  assert.match(html,/hermes-session-1/);
+  assert.match(html,/batch-1/);
+  assert.match(html,/task-1/);
+  assert.match(html,/invocation-1/);
+  assert.match(html,/codex-session-1/);
+  assert.match(html,/外层无总时限/);
+  assert.match(html,/费用未知/);
+  assert.match(html,/href="\/api\/call-chain\/job-1"/);
+  assert.match(html,/<details[^>]*class="call-chain-evidence"/);
+  assert.match(html,/npm test/);
+});
+
+test('调用链旧响应不能覆盖更高 sequence，普通聊天不伪造派发批次',()=>{
+  const chain=sequence=>`({version:1,controllerWorkId:'job-2',sequence:${sequence},round:{mode:'native_chat',status:'succeeded',native:{sessionId:'session-${sequence}',model:'model'},budget:{kind:'external_unknown',outerDeadline:'none',cost:{status:'unknown'}},evidence:{}},dispatch:{recorded:false,lookupStatus:'not_recorded',status:'not_recorded',reason:'native_tool_dispatch_not_recorded',batches:[]},verification:{status:'not_recorded',reason:'没有验收记录'},adoption:{status:'not_recorded',reason:'尚未采用'},stages:[{id:'native_round',status:'succeeded'},{id:'dispatch',status:'not_recorded'},{id:'agent_execution',status:'not_recorded'},{id:'verification',status:'not_recorded'},{id:'adoption',status:'not_recorded'}],limitations:[]})`;
+  const b=browser();
+  b.run(`mergeJob({id:'job-2',status:'succeeded',deadline:null,events:[],callChain:${chain(10)}})`);
+  b.run(`mergeJob({id:'job-2',status:'succeeded',deadline:null,events:[],callChain:${chain(9)}})`);
+  let html=b.get('chat-log').innerHTML;
+  assert.match(html,/session-10/);
+  assert.doesNotMatch(html,/session-9/);
+  assert.match(html,/未记录 AGIS 派发/);
+  assert.doesNotMatch(html,/batch-fake/);
+  b.run(`mergeJob({id:'job-2',status:'succeeded',deadline:null,events:[],callChain:${chain(11)}})`);
+  html=b.get('chat-log').innerHTML;
+  assert.match(html,/session-11/);
+  assert.doesNotMatch(html,/session-10/);
+});
+
+test('调用链外部字段全部转义，能力面板展示模式限制和只读边界',()=>{
+  const b=browser();
+  b.run(`mergeJob({id:'safe-job',status:'succeeded',deadline:null,events:[],callChain:{
+    version:1,controllerWorkId:'safe-job',sequence:2,
+    round:{mode:'native_chat',status:'succeeded',native:{sessionId:'<img src=x onerror=boom()>',model:'<script>bad</script>'},budget:{kind:'external_unknown',outerDeadline:'none',cost:{status:'unknown'}},evidence:{}},
+    dispatch:{recorded:true,status:'succeeded',batches:[{batchId:'<b>batch</b>',status:'succeeded',verificationStatus:'not_verified',tasks:[{id:'<svg onload=x>',adapterId:'codex',status:'succeeded',result:{summary:'<img/src=x>'}}]}]},
+    verification:{status:'not_verified',reason:'<script>verify</script>'},adoption:{status:'not_recorded',reason:'<iframe>'},
+    stages:[],limitations:['<script>limit</script>']
+  }})`);
+  const chat=b.get('chat-log').innerHTML;
+  assert.doesNotMatch(chat,/<img|<script|<iframe|<svg onload|<b>batch/);
+  assert.match(chat,/&lt;img/);
+  const capabilities=workspaceCapabilities({nativeHermes:true,dispatchEnabled:true,projectAvailable:true});
+  b.run(`renderCapabilities(${JSON.stringify(capabilities)})`);
+  const rendered=b.get('workspace-capabilities').innerHTML;
+  assert.match(rendered,/原生 Hermes 对话/);
+  assert.match(rendered,/通过原生 AGIS 工具派发 Agent 任务/);
+  assert.match(rendered,/项目与目标/);
+  assert.match(rendered,/自动派发.*关闭/);
+  assert.match(rendered,/候选经验.*不等同.*已验证/);
+  assert.match(rendered,/Hermes 回合/);
+  assert.match(rendered,/成果采用/);
+});
+
+test('调用链与能力说明提供键盘可达结构和窄屏、低高度布局',()=>{
+  assert.match(PAGE,/id="workspace-capabilities"[^>]*aria-live="polite"[^>]*tabindex="-1"/);
+  assert.match(PAGE,/原生回合完成、Agent 执行完成、独立验收和成果采用分别记录/);
+  assert.match(STYLES,/\.call-chain-evidence>summary\{cursor:pointer;min-height:30px/);
+  assert.match(STYLES,/@media\(max-width:760px\)\{[\s\S]*?\.call-chain-track\{grid-template-columns:minmax\(0,1fr\)\}/);
+  assert.match(STYLES,/@media\(max-height:680px\)\{[\s\S]*?\.agents-dialog\{max-height:calc\(100dvh - 16px\)/);
+  assert.match(STYLES,/\.call-chain-json,.capability-mode summary,.capability-layers summary\{min-height:44px/);
+});
+
+test('服务器构建或启动实例变化后旧页面停止提交并要求刷新',async()=>{
+  const b=browser();
+  b.run("recovering=false;identityFingerprint='source-old|startup-old';identityCompatible=true");
+  b.respond(url=>({
+    app:'agis',version:1,protocolVersion:1,appVersion:'0.1.0',
+    buildId:'source-new',startupInstance:'startup-new',workbenchRoot:'D:\\work',
+  }));
+  const compatible=await b.run('checkServerIdentity()');
+  assert.equal(compatible,false);
+  assert.equal(b.get('connection-notice').hidden,false);
+  assert.match(b.get('connection-notice').querySelector('span').textContent,/已更新或重启.*刷新页面/);
+  assert.equal(b.get('send-btn').disabled,true);
+  assert.match(b.get('composer-hint').textContent,/不兼容.*刷新/);
+  const before=b.calls.length;
+  b.get('chat-input').value='不能提交';
+  await b.run('send()');
+  assert.equal(b.calls.length,before);
+});
+
+test('身份核验完成前页面保持不可提交',async()=>{
+  const b=browser({identityReady:false});
+  assert.equal(b.run('identityCompatible'),false);
+  b.run('recovering=false;control.paused=false;syncBusy()');
+  assert.equal(b.get('send-btn').disabled,true);
+  assert.match(b.get('composer-hint').textContent,/正在核验服务身份/);
+  const before=b.calls.length;
+  b.get('chat-input').value='身份未知时不能提交';
+  await b.run('send()');
+  assert.equal(b.calls.length,before);
 });
 
 test('提交响应丢失后复用 requestId，活动工作禁止重复提交，停止等待后台完成',async()=>{

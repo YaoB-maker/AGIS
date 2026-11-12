@@ -14,6 +14,7 @@ function browser(storage=new Map()) {
   let respond=()=>({});
   const context=vm.createContext({document:{getElementById:get,querySelectorAll:()=>[],addEventListener(){},body:new Element()},window:{addEventListener(){},matchMedia:()=>({matches:false,addEventListener(){}})},sessionStorage:{getItem:()=>null},localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)},Intl,Date,Map,Set,console,AbortSignal,setTimeout:()=>1,clearTimeout(){},fetch:async(url,options={})=>{calls.push({url,options});const data=await respond(url,options);return {ok:!data.httpError,status:data.httpError||200,json:async()=>data};}});
   vm.runInContext(fs.readFileSync(new URL('../src/web/app.js',import.meta.url),'utf8'),context);
+  vm.runInContext('identityCompatible=true',context);
   return {get,calls,storage,run:code=>vm.runInContext(code,context),respond:fn=>respond=fn};
 }
 const seed=`state.needsAttention=[{runId:'r1',items:[{title:'旧结果',reason:'需要查看'}]}];renderAttention()`;
