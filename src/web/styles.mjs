@@ -166,6 +166,16 @@ export const STYLES = `
 .model-health-caption{margin:5px 10px;padding:8px 2px 3px;font-size:11px;color:var(--secondary);line-height:1.7;border-top:1px solid var(--line)}
 #settings-status.err{color:#934438;background:var(--red-soft);border-radius:8px;padding:10px 12px;line-height:1.8}
 @media(max-width:760px){.settings-dialog>.dialog-heading{min-height:68px;padding:12px 16px}.settings-dialog .settings-content{padding:16px;max-height:calc(85dvh - 70px)}.settings-dialog .dialog-actions>button{width:100%;min-height:44px}}
+.dispatch-settings-dialog .settings-form{margin-top:14px}
+.dispatch-value{margin:0;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--soft);color:var(--secondary);font-size:12px;line-height:1.7;overflow-wrap:anywhere}
+.dispatch-agent-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--soft)}
+.dispatch-agent-option{display:flex;align-items:center;gap:8px;min-height:28px;font-size:12px;color:var(--text)}
+.dispatch-agent-option input{width:17px;height:17px;accent-color:var(--green)}
+.settings-form textarea{width:100%;min-height:116px;padding:10px 12px;border:1px solid var(--line-strong);border-radius:8px;background:white;color:var(--text);font-size:14px;line-height:1.7;resize:vertical}
+.settings-form textarea:disabled{background:var(--soft);color:var(--muted)}
+#dispatch-status{margin:0;color:var(--secondary);font-size:12px;line-height:1.7;overflow-wrap:anywhere}
+#dispatch-status.err{color:#934438;background:var(--red-soft);border-radius:8px;padding:10px 12px}
+@media(max-width:760px){#dispatch-paths,#dispatch-max-calls{font-size:16px}}
 
 .learning-status{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;margin:10px 0 18px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--soft);font-size:12px;line-height:1.7;overflow-wrap:anywhere}
 .learning-status strong{font-weight:500}.learning-status span{color:var(--secondary);flex:1;min-width:160px;font-size:11px}.learning-status button{color:var(--green);min-height:36px;padding:6px 10px;border:1px solid var(--line-strong);border-radius:8px;background:var(--surface)}

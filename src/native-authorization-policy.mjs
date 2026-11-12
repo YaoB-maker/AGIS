@@ -14,8 +14,8 @@ function text(value,label,max=30000){
   return value;
 }
 
-function strings(value,label,{maxItems=64,maxLength=30000}={}){
-  if(!Array.isArray(value)||value.length===0||value.length>maxItems)throw new Error(`原生分发授权 ${label} 无效`);
+function strings(value,label,{maxItems=64,maxLength=30000,allowEmpty=false}={}){
+  if(!Array.isArray(value)||!allowEmpty&&value.length===0||value.length>maxItems)throw new Error(`原生分发授权 ${label} 无效`);
   const output=value.map((item,index)=>text(item,`${label}[${index}]`,maxLength));
   if(new Set(output).size!==output.length)throw new Error(`原生分发授权 ${label} 不得重复`);
   return output;
@@ -26,15 +26,15 @@ function integer(value,label,min,max){
   return value;
 }
 
-function normalize(value){
+export function normalizeNativeAuthorizationPolicy(value,{allowDisabled=false}={}){
   if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('原生分发授权必须是 JSON 对象');
   const extra=Object.keys(value).filter(key=>!FIELDS.includes(key));
   if(extra.length)throw new Error(`原生分发授权包含未知字段：${extra.join(', ')}`);
   if(value.version!==1)throw new Error('原生分发授权版本必须为 1');
   if(typeof value.id!=='string'||!ID.test(value.id))throw new Error('原生分发授权 id 无效');
   const revision=integer(value.revision,'revision',1,Number.MAX_SAFE_INTEGER);
-  const allowedAdapters=strings(value.allowedAdapters,'allowedAdapters',{maxItems:16,maxLength:200});
-  const allowedPaths=strings(value.allowedPaths,'allowedPaths',{maxItems:64,maxLength:2000}).map(item=>{
+  const allowedAdapters=strings(value.allowedAdapters,'allowedAdapters',{maxItems:16,maxLength:200,allowEmpty:allowDisabled});
+  const allowedPaths=strings(value.allowedPaths,'allowedPaths',{maxItems:64,maxLength:2000,allowEmpty:allowDisabled&&!allowedAdapters.length}).map(item=>{
     if(path.isAbsolute(item)||item.includes('\\')&&process.platform!=='win32')throw new Error('原生分发授权 allowedPaths 必须是项目相对路径');
     return item;
   });
@@ -67,5 +67,5 @@ export function loadNativeAuthorizationPolicy({cwd,file,env=process.env}={}){
   let value;
   try{value=JSON.parse(fs.readFileSync(target,'utf8'));}
   catch{throw new Error('原生分发授权文件不是有效 JSON');}
-  return normalize(value);
+  return normalizeNativeAuthorizationPolicy(value);
 }

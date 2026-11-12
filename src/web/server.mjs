@@ -10,7 +10,7 @@ import { PAGE } from "./ui.mjs";
 import { createChat, mainAgentInfo } from "./chat.mjs";
 import { respondNative } from '../native-hermes.mjs';
 import {workspaceState,selectWorkspace,pickWorkspace} from '../chat-workspace.mjs';
-import {nativePolicySnapshot} from '../policy.mjs';
+import {nativePolicySnapshot, policySnapshot as basePolicySnapshot} from '../policy.mjs';
 import { healthCheck } from "../adapters/registry.mjs";
 import { createJobs } from '../jobs.mjs';
 import { prepareRetry } from '../main-agent.mjs';
@@ -31,6 +31,8 @@ import {redactDiagnostics} from '../diagnostics.mjs';
 import {buildCallChainView} from '../call-chain.mjs';
 import {workspaceCapabilities} from './capabilities.mjs';
 import {createNativeDispatchRuntime} from '../native-dispatch-runtime.mjs';
+import {readWorkspaceDispatchSettings, saveWorkspaceDispatchSettings, availableDispatchAdapters} from '../workspace-dispatch-settings.mjs';
+import {loadNativeAuthorizationPolicy} from '../native-authorization-policy.mjs';
 
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -245,6 +247,25 @@ export function startServer({ port = 5180, host = "127.0.0.1", cwd = process.cwd
           if(busy())return json(409,{error:'已有新任务开始，未切换工作区'});
           return json(200,selectWorkspace(cwd,selected));
         }catch(error){return json(400,{error:error.message});}
+      }
+      if(url.pathname==='/api/dispatch-settings'){
+        let legacy;
+        try{legacy=loadNativeAuthorizationPolicy({cwd});}
+        catch(error){return json(409,{error:error.message});}
+        const selected=workspaceState(cwd).selectedPath;
+        if(req.method==='GET'){
+          if(legacy)return json(200,{workspace:selected,revision:legacy.revision,allowedAdapters:legacy.allowedAdapters,allowedPaths:legacy.allowedPaths,maxCalls:legacy.maxCalls,maxCallsLimit:basePolicySnapshot().limits.maxTasks,availableAdapters:availableDispatchAdapters(),readOnly:true});
+          if(!selected)return json(409,{error:'请先选择工作区，再查看派发设置'});
+          try{return json(200,{...readWorkspaceDispatchSettings(cwd,selected),readOnly:false});}
+          catch(error){return json(error.statusCode||409,{error:error.message});}
+        }
+        if(req.method!=='PUT')return json(405,{error:'仅支持 GET 或 PUT'});
+        if(legacy)return json(403,{error:'工作台已有全局分发授权，派发设置只读'});
+        if(!selected)return json(409,{error:'请先选择工作区，再保存派发设置'});
+        let body;
+        try{body=JSON.parse(await readBody(req));}catch{return json(400,{error:'请求必须为 JSON 对象'});}
+        try{return json(200,saveWorkspaceDispatchSettings(cwd,selected,body));}
+        catch(error){return json(error.statusCode||400,{error:error.message});}
       }
       const nativeResponse=url.pathname.match(/^\/api\/jobs\/([a-z0-9-]+)\/respond$/);
       if(nativeResponse){

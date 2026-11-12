@@ -6,6 +6,7 @@ import {policySnapshot,nativePolicySnapshot,classifyFailure} from './policy.mjs'
 import {createLearningQueue} from './background-learning.mjs';
 import {getExecutionLeases} from './execution-leases.mjs';
 import {workspaceState} from './chat-workspace.mjs';
+import {workspaceDispatchAuthorization} from './workspace-dispatch-settings.mjs';
 import {withWorkRelayBudget,inheritedRelayBudget} from './work-relay-budget.mjs';
 import {inspectNativeExecution,stopNativeExecution} from './native-recovery.mjs';
 import {unlinked} from './project-store.mjs';
@@ -145,11 +146,14 @@ export function createJobs({cwd=process.cwd(),createAgent=createChat,inspectNati
   const j={id:crypto.randomUUID(),requestId,message,displayMessage,retryRunId,sourceJobId,attachments:inputs,status:'running',phase:'planning',needsUser:false,reason:null,
    policy:budgetMs===null?nativePolicySnapshot():policySnapshot(),startedAt:new Date(started).toISOString(),deadline:budgetMs===null?null:new Date(started+budgetMs).toISOString(),events:[]};
   const selectedWorkspace=budgetMs===null?workspaceState(cwd,{verifySelected:true}).selectedPath:null;
+  // 授权在工作开始时冻结；读取失败按未授权处理，不放大派发范围。
+  const dispatchAuthorization=selectedWorkspace?workspaceDispatchAuthorization(cwd,selectedWorkspace):null;
+  if(dispatchAuthorization)j.dispatchAuthorization=dispatchAuthorization;
   const controller=new AbortController();
   const parentLease=executionLeases.openParent({workId:j.id,workspaceRoot:budgetMs===null?(selectedWorkspace||cwd):cwd,exclusive:true,kind:budgetMs===null?'native_job':'legacy_job',signal:controller.signal});
   parentLeases.set(j.id,parentLease);
   // 先落盘再派发，创建失败不占用内存中的工作槽位。
-  try{if(budgetMs===null){const context={version:1,jobId:j.id,requestId:j.requestId,selectedWorkspaceRoot:selectedWorkspace,workspaceRoot:selectedWorkspace||cwd,parentGeneration:parentLease.generation};saveNative(context);nativeContexts.set(j.id,context);j.nativeMode=true;}event(j,{type:'phase',phase:'planning',needsUser:false,reason:null});}catch(error){executionLeases.finishParent(parentLease);throw error;}
+  try{if(budgetMs===null){const context={version:1,jobId:j.id,requestId:j.requestId,selectedWorkspaceRoot:selectedWorkspace,workspaceRoot:selectedWorkspace||cwd,parentGeneration:parentLease.generation,...(dispatchAuthorization?{dispatchAuthorization}:{})};saveNative(context);nativeContexts.set(j.id,context);j.nativeMode=true;}event(j,{type:'phase',phase:'planning',needsUser:false,reason:null});}catch(error){executionLeases.finishParent(parentLease);throw error;}
   records.set(j.id,j);active=j.id;controllers.set(j.id,controller);
   const abort=reason=>requestAbort(j,controller,reason);
   const expired=()=>j.deadline!==null&&Date.now()>=Date.parse(j.deadline);

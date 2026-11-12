@@ -25,6 +25,11 @@ function scope(value){
 }
 function within(child,parent){const a=process.platform==='win32'?child.toLowerCase():child;const b=process.platform==='win32'?parent.toLowerCase():parent;return b==='.'||a===b||a.startsWith(b+'/');}
 function noLinks(root,relative){let current=root;for(const part of relative.split('/')){if(part==='.')continue;current=path.join(current,part);try{if(fs.lstatSync(current).isSymbolicLink())fail('invalid_scope','Linked task paths are not allowed');}catch(error){if(error.code!=='ENOENT')throw error;}}}
+export function normalizeDispatchPath(value, workspaceRoot) {
+  const relative = scope(value);
+  if (workspaceRoot) noLinks(workspaceRoot, relative);
+  return relative;
+}
 function stable(value){if(Array.isArray(value))return value.map(stable);if(value&&typeof value==='object')return Object.fromEntries(Object.keys(value).sort().map(key=>[key,stable(value[key])]));return value;}
 export function prepareDispatch(input,context,{adapters=ADAPTERS}={}){
   keys(input,['protocolVersion','requestId','authorizationId','tasks']);

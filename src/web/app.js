@@ -50,6 +50,10 @@ let relayChanging = false;
 let nativeAnswering = false;
 let capabilityView = null;
 let capabilityVersion = 0;
+let dispatchState = null;
+let dispatchLoading = false;
+let dispatchSaving = false;
+let dispatchSettingsVersion = 0;
 let identityCompatible = false;
 let identityChecked = false;
 let identityFingerprint = null;
@@ -693,6 +697,7 @@ function syncBusy() {
   $('send-btn').setAttribute('aria-label',sendLabel);
   $('send-btn').title=sendLabel;
   $('settings-save').disabled = busy || learningRestoring || settingsLoading;
+  $('dispatch-save').disabled = busy || dispatchLoading || dispatchSaving || !dispatchState || dispatchState.readOnly;
   document.querySelectorAll('[data-model-profile]').forEach(button=>{button.disabled=busy || learningRestoring;});
   $('stop-btn').hidden = !active;
   $('stop-btn').disabled = stopping;
@@ -1155,6 +1160,104 @@ async function changeChatWorkspace(root,{pick=false}={}){
   }catch(error){$('chat-workspace-error').textContent=describeError(error);showAction(describeError(error),true);await loadChatWorkspace();}
   finally{chatWorkspaceLoading=false;syncBusy();}
 }
+function setDispatchDisabled(disabled) {
+  $('dispatch-paths').disabled = disabled;
+  $('dispatch-max-calls').disabled = disabled;
+  document.querySelectorAll('#dispatch-adapters input').forEach(input=>{input.disabled = disabled;});
+}
+function renderDispatchSettings(data) {
+  dispatchState = data;
+  const readOnly = data.readOnly === true;
+  $('dispatch-workspace').textContent = data.workspace || '尚未选择';
+  $('dispatch-workspace').title = data.workspace || '';
+  $('dispatch-revision').textContent = `第 ${data.revision} 版 · 当前上限 ${data.maxCalls}/${data.maxCallsLimit} 次调用`;
+  const selected = new Set(list(data.allowedAdapters));
+  $('dispatch-adapters').innerHTML = list(data.availableAdapters).length ? list(data.availableAdapters).map(id=>`<label class="dispatch-agent-option"><input type="checkbox" value="${esc(id)}" ${selected.has(id)?'checked':''}>${esc(id)}</label>`).join('') : '<p class="dialog-description">当前没有可用的原生派发 Agent。</p>';
+  $('dispatch-paths').value = list(data.allowedPaths).join('\n');
+  $('dispatch-max-calls').value = data.maxCalls;
+  $('dispatch-max-calls').max = data.maxCallsLimit;
+  setDispatchDisabled(readOnly);
+  $('dispatch-status').classList.toggle('err',false);
+  $('dispatch-status').textContent = readOnly ? '外部策略已设为只读；这些派发授权不能在此修改。' : `已读取第 ${data.revision} 版，可保存当前工作区的派发授权。`;
+  syncBusy();
+}
+function resetDispatchForm() {
+  dispatchState = null;
+  $('dispatch-workspace').textContent = '尚未选择';
+  $('dispatch-workspace').removeAttribute('title');
+  $('dispatch-revision').textContent = '尚未读取';
+  $('dispatch-adapters').innerHTML = '<p class="dialog-description">尚未读取可用 Agent。</p>';
+  $('dispatch-paths').value = '';
+  $('dispatch-max-calls').value = '';
+  $('dispatch-max-calls').max = '';
+  setDispatchDisabled(true);
+}
+function setDispatchError(message) {
+  dispatchState = null;
+  $('dispatch-status').classList.toggle('err',true);
+  $('dispatch-status').textContent = message;
+}
+async function openDispatch() {
+  $('model-menu').open = false;
+  $('workspace-menu').open = false;
+  setSidebar(false);
+  $('dispatch-dialog').showModal();
+  $('dispatch-close').focus({preventScroll:true});
+  if (dispatchLoading || dispatchSaving) return;
+  if (!chatWorkspace?.selectedPath) {
+    resetDispatchForm();
+    setDispatchError('尚未选择项目工作区，请从工作区选择器选择后再读取派发设置。');
+    return;
+  }
+  const version = ++dispatchSettingsVersion;
+  dispatchLoading = true;
+  $('dispatch-status').classList.toggle('err',false);
+  $('dispatch-status').textContent = '正在读取派发设置…';
+  try {
+    const data = await api('/api/dispatch-settings');
+    if (version === dispatchSettingsVersion) renderDispatchSettings(data);
+  } catch(error) {
+    if (version !== dispatchSettingsVersion) return;
+    resetDispatchForm();
+    setDispatchError(describeError(error));
+  } finally {
+    dispatchLoading = false;
+    syncBusy();
+  }
+}
+async function saveDispatch(event) {
+  event?.preventDefault();
+  if (!dispatchState || dispatchState.readOnly || dispatchLoading || dispatchSaving) return;
+  const allowedAdapters = [...document.querySelectorAll('#dispatch-adapters input:checked')].map(input=>input.value);
+  const allowedPaths = $('dispatch-paths').value.split(/\r?\n/).map(item=>item.trim()).filter(Boolean);
+  const maxCalls = Number($('dispatch-max-calls').value);
+  if (!Number.isSafeInteger(maxCalls) || maxCalls < 1 || maxCalls > dispatchState.maxCallsLimit) {
+    setDispatchError(`调用上限必须是 1-${dispatchState.maxCallsLimit} 之间的整数。`);
+    return;
+  }
+  const version = ++dispatchSettingsVersion;
+  dispatchSaving = true;
+  $('dispatch-status').classList.toggle('err',false);
+  $('dispatch-status').textContent = '正在保存派发设置…';
+  try {
+    const data = await api('/api/dispatch-settings',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+      workspace:dispatchState.workspace,
+      revision:dispatchState.revision,
+      allowedAdapters,
+      allowedPaths,
+      maxCalls,
+    })});
+    if (version !== dispatchSettingsVersion) return;
+    renderDispatchSettings(data);
+    $('dispatch-status').textContent = `已保存第 ${data.revision} 版；后续工作开始时使用这份授权。`;
+  } catch(error) {
+    if (version !== dispatchSettingsVersion) return;
+    setDispatchError(describeError(error));
+  } finally {
+    dispatchSaving = false;
+    syncBusy();
+  }
+}
 function modelBusy() { return recovering || sending || amending || modelChanging || learningRestoring || Boolean(activeJob()); }
 function renderModelSettings(data) {
   modelSettings=data;
@@ -1450,6 +1553,12 @@ window.addEventListener('DOMContentLoaded',() => {
   $('relay-enabled').onchange = toggleAgentRelay;
   $('settings-close').onclick = () => { $('settings-key').value=''; $('settings-dialog').close(); };
   $('settings-dialog').addEventListener('close',()=>{ $('settings-key').value=''; });
+  $('dispatch-button').onclick = openDispatch;
+  $('dispatch-form').addEventListener('submit',saveDispatch);
+  const closeDispatch = () => { $('dispatch-dialog').close(); };
+  $('dispatch-close').onclick = closeDispatch;
+  $('dispatch-close-action').onclick = closeDispatch;
+  $('dispatch-dialog').addEventListener('cancel',event=>{event.preventDefault();closeDispatch();});
   $('retry-confirm').onclick = confirmRetry;
   const closeRetry = () => { ++previewVersion; retryPreview=null; $('retry-dialog').close(); syncBusy(); };
   $('retry-close').onclick = closeRetry;

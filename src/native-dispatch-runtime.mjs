@@ -30,7 +30,12 @@ export function createNativeDispatchRuntime({
   const host=options.host||createNativeDispatchHost({
     bindings,connectionFile,endpoint,startupInstance,
     authorizationForJob:options.authorizationForJob
-      || (authorizationPolicy?()=>structuredClone(authorizationPolicy):nativeAuthorizationForJob),
+      || (authorizationPolicy
+        ? ()=>structuredClone(authorizationPolicy)
+        : job=>{
+            const snapshot=job?.dispatchAuthorization;
+            return snapshot&&typeof snapshot==='object'?structuredClone(snapshot):nativeAuthorizationForJob(job);
+          }),
   });
   let closePromise=null;
   function close(){
