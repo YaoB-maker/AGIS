@@ -19,6 +19,11 @@ test('Gateway question generation protocol passes without importing Hermes or st
   assert.equal(result.ok,true,result.error+' '+result.raw?.stderr);
 });
 
+test('native recovery and inspect protocol passes against fake Gateway authority without importing Hermes',async()=>{
+  const result=await runManaged('python',['-B','-I','tests/test_native_recovery_protocol.py'],{agentCall:false,timeoutMs:15000});
+  assert.equal(result.ok,true,result.error+' '+result.raw?.stderr);
+});
+
 test('real Python plugin calls local authenticated HTTP and returns each result to the invoking handler',async t=>{
   const cwd=fs.mkdtempSync(path.join(os.tmpdir(),'agis-plugin-http-'));
   const context={controllerWorkId:'work1',sessionId:'native1',admissionId:'admit1',workspaceRoot:cwd,authorization:{id:'approval1',allowedAdapters:['codex']}};

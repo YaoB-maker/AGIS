@@ -27,6 +27,7 @@ import { FUNDING_ORDER, RELAY_ROLES, loadRoutingConfig, saveRoutingConfig } from
 import { collectModelInventory } from '../model-inventory.mjs';
 import {createRequestTrust} from './request-trust.mjs';
 import {createDispatchApi} from './dispatch-api.mjs';
+import {redactDiagnostics} from '../diagnostics.mjs';
 
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -170,7 +171,7 @@ export function startServer({ port = 5180, host = "127.0.0.1", cwd = process.cwd
         if(nativeHermes){
           if(req.method!=='GET'||selecting)return json(409,{error:'当前沿用原生 Hermes 配置，请在 Hermes 中调整模型与权限'});
           let binding={};try{binding=JSON.parse(fs.readFileSync(path.join(cwd,'.agis','native-hermes','conversation.json'),'utf8'));}catch{}
-          return json(200,{nativeHermes:true,model:binding.model || '沿用 Hermes',profiles:[],hasApiKey:false});
+          return json(200,{nativeHermes:true,model:typeof binding.model==='string'?redactDiagnostics(binding.model).slice(0,500):'沿用 Hermes',profiles:[],hasApiKey:false});
         }
         if(!selecting && req.method==='GET')return json(200,getSettings(cwd));
         if(req.method!==(selecting?'POST':'PATCH'))return json(405,{error:selecting?'仅支持 POST':'仅支持 GET 或 PATCH'});
@@ -183,8 +184,13 @@ export function startServer({ port = 5180, host = "127.0.0.1", cwd = process.cwd
       if(url.pathname==='/api/health')return json(200,modelHealth(cwd));
       if(url.pathname==='/api/conversation') {let legacy=[];try{legacy=JSON.parse(fs.readFileSync(path.join(cwd,'.agis/conversation-legacy.json'),'utf8'));}catch{}return json(200,{legacy,jobs:jobs.list()});}
       if(url.pathname==='/api/jobs') {if(req.method==='POST'){let body;try{body=JSON.parse(await readBody(req));}catch{return json(400,{error:'请求必须为 JSON 对象'});}try{return json(202,submit(body));}catch(e){return json(409,{error:e.message});}}return json(200,jobs.list());}
-      const jobRoute=url.pathname.match(/^\/api\/jobs\/([a-z0-9-]+)(?:\/(events|stop))?$/);
-      if(jobRoute){const job=jobs.get(jobRoute[1]);if(!job)return json(404,{error:'工作不存在'});if(jobRoute[2]==='stop'&&req.method==='POST')return json(200,await jobs.stop(job.id));if(jobRoute[2]==='events'){let after=Number(url.searchParams.get('after'))||0;res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-cache'});let closed=false;res.on('close',()=>closed=true);while(!closed){for(const e of jobs.events(job.id,after)){res.write(`id: ${e.eventId}\ndata: ${JSON.stringify(e)}\n\n`);after=e.eventId;}if(job.finishedAt)break;await new Promise(r=>setTimeout(r,200));}return res.end();}return json(200,job);}
+      const jobRoute=url.pathname.match(/^\/api\/jobs\/([a-z0-9-]+)(?:\/(events|stop|reconcile))?$/);
+      if(jobRoute){const job=jobs.get(jobRoute[1]);if(!job)return json(404,{error:'工作不存在'});if(jobRoute[2]==='reconcile'){
+        if(req.method!=='POST')return json(405,{error:'仅支持 POST'});
+        const raw=await readBody(req),body=raw?JSON.parse(raw):{};
+        if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length)return json(400,{error:'恢复证明仅由主机读取，不接受请求参数'});
+        return json(200,await jobs.reconcile(job.id));
+      }if(jobRoute[2]==='stop'&&req.method==='POST')return json(200,await jobs.stop(job.id));if(jobRoute[2]==='events'){let after=Number(url.searchParams.get('after'))||0;res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-cache'});let closed=false;res.on('close',()=>closed=true);while(!closed){for(const e of jobs.events(job.id,after)){res.write(`id: ${e.eventId}\ndata: ${JSON.stringify(e)}\n\n`);after=e.eventId;}if(job.finishedAt)break;await new Promise(r=>setTimeout(r,200));}return res.end();}return json(200,job);}
       const retryRoute=url.pathname.match(/^\/api\/run\/([A-Za-z0-9._-]+)\/(retry-preview|retry|learning)$/);
       if(retryRoute){const id=retryRoute[1];if(retryRoute[2]==='retry-preview')return json(200,prepareRetry(cwd,id));if(retryRoute[2]==='retry'&&req.method==='POST'){const body=JSON.parse(await readBody(req));try{return json(202,submit({message:'按原标准继续未完成任务',retryRunId:id,requestId:body.requestId}));}catch(error){return json(409,{error:error.message});}}if(retryRoute[2]==='learning'){const data=runDetail(id,cwd);if(!data)return json(404,{error:'运行不存在'});const home=buildHermesInvocation({cwd}).home;const files=(data.learning?.changedFiles||[]).filter(f=>/^(memories|skills)\//.test(f)&&!f.split(/[\\/]/).includes('..')).map(f=>{try{const file=path.resolve(home,f);const real=fs.realpathSync(file);if(!real.startsWith(fs.realpathSync(home)+path.sep))return null;return {path:f,content:fs.readFileSync(file,'utf8').slice(0,50000)};}catch{return null;}}).filter(Boolean);return json(200,{...data.learning,files});}}
       if (url.pathname === "/" || url.pathname === "/index.html") {

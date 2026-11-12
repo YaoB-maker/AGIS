@@ -5,13 +5,19 @@ import {fileURLToPath} from 'node:url';
 import {writeJson} from './store.mjs';
 import {redactDiagnostics} from './diagnostics.mjs';
 
-export function workspaceState(cwd) {
+export function workspaceState(cwd,{verifySelected=false}={}) {
   const file=path.join(cwd,'.agis','native-hermes','workspace.json');
   let value={selectedPath:null,recent:[]};
   if(fs.existsSync(file)){
     const saved=JSON.parse(fs.readFileSync(file,'utf8'));
     if((saved.selectedPath!==null&&typeof saved.selectedPath!=='string')||!Array.isArray(saved.recent))throw new Error('工作区记录损坏，未覆盖原记录');
     value=saved;
+  }
+  if(verifySelected&&value.selectedPath!==null){
+    const selected=value.selectedPath;
+    if(!path.isAbsolute(selected))throw new Error('工作区记录不是绝对目录，未覆盖原记录');
+    let actual;try{actual=fs.realpathSync.native(selected);if(!fs.statSync(actual).isDirectory())throw new Error();}catch{throw new Error('已选工作区不存在或不可核验，请重新选择目录');}
+    if((process.platform==='win32'?actual.toLowerCase():actual)!==(process.platform==='win32'?selected.toLowerCase():selected))throw new Error('已选工作区真实目录已变化，请重新选择目录');
   }
   return {...value,pickerAvailable:process.platform==='win32'};
 }

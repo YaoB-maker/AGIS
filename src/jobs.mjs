@@ -7,7 +7,9 @@ import {createLearningQueue} from './background-learning.mjs';
 import {getExecutionLeases} from './execution-leases.mjs';
 import {workspaceState} from './chat-workspace.mjs';
 import {withWorkRelayBudget,inheritedRelayBudget} from './work-relay-budget.mjs';
-export function createJobs({cwd=process.cwd(),createAgent=createChat,budgetMs=createAgent===createChat&&mainAgentInfo().id==='hermes'?null:policySnapshot().limits.jobBudgetMs}={}){
+import {inspectNativeExecution,stopNativeExecution} from './native-recovery.mjs';
+import {unlinked} from './project-store.mjs';
+export function createJobs({cwd=process.cwd(),createAgent=createChat,inspectNative=inspectNativeExecution,stopNative=stopNativeExecution,budgetMs=createAgent===createChat&&mainAgentInfo().id==='hermes'?null:policySnapshot().limits.jobBudgetMs}={}){
  if(budgetMs!==null&&(!Number.isFinite(budgetMs)||budgetMs<=0||budgetMs>policySnapshot().limits.jobBudgetMs))throw new Error('budgetMs 必须为不超过整项工作预算的正数，或 null 表示无外层时限');
 
  const lockFile=path.join(cwd,'.agis','workspace.lock');fs.mkdirSync(path.dirname(lockFile),{recursive:true});const owner=crypto.randomUUID();
@@ -17,7 +19,10 @@ export function createJobs({cwd=process.cwd(),createAgent=createChat,budgetMs=cr
  try{
   executionLeases=getExecutionLeases(cwd);
  const legacyFile=path.join(cwd,'.agis','conversation-legacy.json');if(!fs.existsSync(legacyFile)){let legacy=[];try{legacy=JSON.parse(fs.readFileSync(path.join(cwd,'.agis','main-history.json'),'utf8'));}catch{}writeJson(legacyFile,legacy);}
-  const dir=path.join(cwd,'.agis','jobs');fs.mkdirSync(dir,{recursive:true});const records=new Map(),controllers=new Map(),promises=new Map(),parentLeases=new Map();let active=null;let amending=null;let maintenance=false;const amendments=new Map();
+  const dir=path.join(cwd,'.agis','jobs');fs.mkdirSync(dir,{recursive:true});const records=new Map(),controllers=new Map(),promises=new Map(),parentLeases=new Map(),nativeContexts=new Map(),reconciling=new Map(),nativeStops=new Map();let active=null;let amending=null;let maintenance=false;const amendments=new Map();
+ const nativeDir=path.join(cwd,'.agis','native-hermes','contexts');
+ const saveNative=context=>writeJson(unlinked(path.join(nativeDir,context.jobId+'.json')),context);
+ function loadNative(j){try{const context=JSON.parse(fs.readFileSync(path.join(nativeDir,j.id+'.json'),'utf8'));if(context.version===1&&context.jobId===j.id&&context.requestId===j.requestId&&typeof context.workspaceRoot==='string'&&(context.selectedWorkspaceRoot===null||typeof context.selectedWorkspaceRoot==='string')){nativeContexts.set(j.id,context);return context;}}catch{}return null;}
  const controlFile=path.join(cwd,'.agis','control.json');
  let paused=false;
  if(fs.existsSync(controlFile)){
@@ -28,18 +33,27 @@ export function createJobs({cwd=process.cwd(),createAgent=createChat,budgetMs=cr
  const save=j=>writeJson(path.join(dir,j.id+'.json'),j);
  const learning=createLearningQueue({cwd,event});
  for(const file of fs.readdirSync(dir).filter(f=>f.endsWith('.json'))){
-  let j;try{j=JSON.parse(fs.readFileSync(path.join(dir,file),'utf8'));}
-  catch{executionLeases.restoreUnknown({workId:'corrupt:'+file,workspaceRoot:cwd,reason:'corrupt_job'});continue;}
-  if(!['succeeded','failed','cancelled','interrupted'].includes(j.status)){
-   executionLeases.restoreUnknown({workId:j.id,workspaceRoot:cwd});j.status='interrupted';j.externalExecutionStatus='unknown';j.finishedAt=new Date().toISOString();save(j);
-  }else if(j.externalExecutionStatus==='unknown'||j.reason==='native_stop_unconfirmed')executionLeases.restoreUnknown({workId:j.id,workspaceRoot:cwd});
+  let j;try{
+   j=JSON.parse(fs.readFileSync(path.join(dir,file),'utf8'));
+   if(!j||typeof j.id!=='string'||! /^[a-zA-Z0-9_-]{1,150}$/.test(j.id)||j.id!==file.slice(0,-5)||!Array.isArray(j.events)||typeof j.status!=='string')throw Error('Invalid job record');
+  }catch{
+   const id='corrupt-'+crypto.createHash('sha256').update(file).digest('hex').slice(0,24);
+   executionLeases.restoreUnknown({workId:id,workspaceRoot:cwd,reason:'corrupt_job'});
+   records.set(id,{id,status:'interrupted',phase:'interrupted',reason:'corrupt_job',needsUser:true,readOnly:true,message:'工作记录损坏，保留原文件供核查',recordFile:file,startedAt:new Date(fs.statSync(path.join(dir,file)).mtimeMs).toISOString(),events:[]});continue;
+  }
+  if(typeof j.startedAt!=='string')j.startedAt=new Date(fs.statSync(path.join(dir,file)).mtimeMs).toISOString();
+  const context=loadNative(j),workspaceRoot=context?.workspaceRoot||cwd,kind=j.deadline===null?'native_job':'legacy_job';
+  const leaseState=executionLeases.snapshot(),parent=leaseState.parents[j.id];
+  const unsettled=parent&&!['completed','stopped'].includes(parent.status)||leaseState.writer?.parentId===j.id;
+  if(!['succeeded','failed','cancelled','interrupted'].includes(j.status)||unsettled){
+   executionLeases.restoreUnknown({workId:j.id,workspaceRoot,kind});j.recoveryFromStatus=j.status;j.status='interrupted';j.phase='interrupted';j.reason='restart_unreconciled';j.needsUser=true;j.externalExecutionStatus='unknown';j.finishedAt=new Date().toISOString();save(j);
+  }else if(j.externalExecutionStatus==='unknown'||j.reason==='native_stop_unconfirmed')executionLeases.restoreUnknown({workId:j.id,workspaceRoot,kind});
   records.set(j.id,j);
  }
- for(const job of records.values())learning.recover(job);
+ for(const job of records.values())if(!job.readOnly)learning.recover(job);
  // 旧运行没有执行进程，不能继续显示运行中。
- const runsDir=path.join(cwd,'runs');if(fs.existsSync(runsDir))for(const id of fs.readdirSync(runsDir)){try{const file=path.join(runsDir,id,'meta.json');const m=JSON.parse(fs.readFileSync(file,'utf8'));if(!m.finishedAt){writeJson(file,{...m,status:'interrupted',finishedAt:new Date().toISOString()});}}catch{}}
+ const runsDir=path.join(cwd,'runs');if(fs.existsSync(runsDir))for(const id of fs.readdirSync(runsDir)){try{const file=unlinked(path.join(runsDir,id,'meta.json'));const m=JSON.parse(fs.readFileSync(file,'utf8'));if(!m.finishedAt){writeJson(file,{...m,status:'interrupted',finishedAt:new Date().toISOString()});}}catch{}}
  function event(j,e){
-   if(e.type==='native_session'&&typeof e.cwd==='string'&&parentLeases.has(j.id))executionLeases.bindWorkspace(parentLeases.get(j.id),e.cwd);
   if(e.type==='learning'){const {type,...state}=e;j.learning=state;}
   if(e.type==='progress')j.progress={...e,updatedAt:new Date().toISOString()};
   if(e.type==='phase'){
@@ -61,6 +75,17 @@ export function createJobs({cwd=process.cwd(),createAgent=createChat,budgetMs=cr
   if(e.type==='done'&&e.success===false)j.error='存在未通过验收的任务';
   save(j);
  }
+ function applyNativeInspection(j,context,proof){
+   if(closeRequested||!executionLeases)return j;
+   const expected=executionLeases.snapshot().parents[j.id];
+   let valid=false;try{valid=expected?.generation===context.parentGeneration&&proof?.ok===true&&proof.source==='native_gateway_inspection'&&proof.controllerWorkId===j.id&&proof.status==='terminal'&&typeof proof.outcome==='string'&&proof.outcome&&typeof proof.admissionId==='string'&&proof.admissionId&&proof.sessionId===context.nativeSession?.sessionId&&typeof proof.workspaceRoot==='string'&&fs.realpathSync(proof.workspaceRoot)===fs.realpathSync(context.workspaceRoot);}catch{}
+   if(!valid){j.recovery={status:'unknown',reason:'native_terminal_unconfirmed',checkedAt:new Date().toISOString()};save(j);return j;}
+   // Persist the observation before releasing admission. It is a lifecycle receipt,
+   // never independent business acceptance, and never clears a child writer.
+   j.recovery={status:'terminal',outcome:proof.outcome,checkedAt:new Date().toISOString()};save(j);
+   try{executionLeases.reconcileNativeParent({workId:j.id,generation:expected?.generation,proof});}catch(error){if(error.code!=='execution_unknown')throw error;j.recovery.reason='child_execution_unconfirmed';save(j);return j;}
+   j.externalExecutionStatus='terminal';j.reason='native_reconciled';j.needsUser=false;save(j);return j;
+ }
  function requestAbort(j,controller,reason){
   if(controller.signal.aborted)return;
   j.reason=reason;
@@ -74,11 +99,11 @@ export function createJobs({cwd=process.cwd(),createAgent=createChat,budgetMs=cr
   if(closePromise)return closePromise;
   closeRequested=true;const cleanup=learning.cancelAll('service_closed');
   const ownBusy=executionLeases&&[...parentLeases.keys()].some(id=>!['completed','stopped','execution_unknown'].includes(executionLeases.snapshot().parents[id]?.status));
-  if(!active&&!maintenance&&!learning.busy()&&!ownBusy){releaseLock();return closePromise=Promise.resolve(cleanup);}
+  if(!active&&!maintenance&&!learning.busy()&&!ownBusy&&!reconciling.size&&!nativeStops.size){releaseLock();return closePromise=Promise.resolve(cleanup);}
   let failure;
   for(const [id,parent] of parentLeases){try{executionLeases?.stopParent(parent,'service_closed');}catch(error){failure ||= error;}finally{controllers.get(id)?.abort(new Error('service_closed'));}}
   closePromise=(async()=>{
-   await Promise.allSettled([...promises.values()]);await cleanup;
+   await Promise.allSettled([...promises.values(),...reconciling.values(),...nativeStops.values()]);await cleanup;
    if(executionLeases)await Promise.all([...parentLeases.values()].map(parent=>executionLeases.waitParent(parent)));
    while(maintenance)await new Promise(resolve=>setTimeout(resolve,10));
    releaseLock();if(failure)throw failure;
@@ -111,7 +136,7 @@ export function createJobs({cwd=process.cwd(),createAgent=createChat,budgetMs=cr
   if(amending&&amending.requestId!==requestId)throw new Error('正在纠正原任务，请等待完成');
   if(sourceJobId&&!records.has(sourceJobId))throw new Error('原工作不存在');
   if(paused)throw new Error('已暂停接单，请恢复后提交新工作');
-  if(active)throw new Error('当前工作仍在执行');
+  if(active||reconciling.size||nativeStops.size)throw new Error('当前工作仍在执行或核对原回合');
   if(!message.trim())throw new Error('消息不能为空');
   const pinnedInputs=retryRunId?prepareRetry(cwd,retryRunId).attachmentSnapshot||[]:[];
   const inputs=resolveUploads(cwd,attachments,pinnedInputs).map(({textExcerpt,...meta})=>meta);
@@ -119,11 +144,12 @@ export function createJobs({cwd=process.cwd(),createAgent=createChat,budgetMs=cr
   const cleanup=learning.cancelAll('foreground_started');
   const j={id:crypto.randomUUID(),requestId,message,displayMessage,retryRunId,sourceJobId,attachments:inputs,status:'running',phase:'planning',needsUser:false,reason:null,
    policy:budgetMs===null?nativePolicySnapshot():policySnapshot(),startedAt:new Date(started).toISOString(),deadline:budgetMs===null?null:new Date(started+budgetMs).toISOString(),events:[]};
+  const selectedWorkspace=budgetMs===null?workspaceState(cwd,{verifySelected:true}).selectedPath:null;
   const controller=new AbortController();
-  const parentLease=executionLeases.openParent({workId:j.id,workspaceRoot:budgetMs===null?(workspaceState(cwd).selectedPath||cwd):cwd,exclusive:true,kind:budgetMs===null?'native_job':'legacy_job',signal:controller.signal});
+  const parentLease=executionLeases.openParent({workId:j.id,workspaceRoot:budgetMs===null?(selectedWorkspace||cwd):cwd,exclusive:true,kind:budgetMs===null?'native_job':'legacy_job',signal:controller.signal});
   parentLeases.set(j.id,parentLease);
   // 先落盘再派发，创建失败不占用内存中的工作槽位。
-  try{event(j,{type:'phase',phase:'planning',needsUser:false,reason:null});}catch(error){executionLeases.finishParent(parentLease);throw error;}
+  try{if(budgetMs===null){const context={version:1,jobId:j.id,requestId:j.requestId,selectedWorkspaceRoot:selectedWorkspace,workspaceRoot:selectedWorkspace||cwd,parentGeneration:parentLease.generation};saveNative(context);nativeContexts.set(j.id,context);j.nativeMode=true;}event(j,{type:'phase',phase:'planning',needsUser:false,reason:null});}catch(error){executionLeases.finishParent(parentLease);throw error;}
   records.set(j.id,j);active=j.id;controllers.set(j.id,controller);
   const abort=reason=>requestAbort(j,controller,reason);
   const expired=()=>j.deadline!==null&&Date.now()>=Date.parse(j.deadline);
@@ -140,7 +166,15 @@ export function createJobs({cwd=process.cwd(),createAgent=createChat,budgetMs=cr
    if(budgetMs!==null)writerLease=await executionLeases.acquireWriter(parentLease,{workId:'job:'+j.id,signal:controller.signal});
    const agent=createAgent({cwd});
    j.relayLedger ||= retryRunId?inheritedRelayBudget(cwd,retryRunId):sourceJobId?structuredClone(records.get(sourceJobId).relayLedger||{}):{};
-   return withWorkRelayBudget({ledger:j.relayLedger,persist:()=>save(j)},()=>agent.handle(j.message,emit,{signal:controller.signal,jobId:j.id,parentLease,requestId:j.requestId,retryRunId,sourceJobId,policy:j.policy,deadline:j.deadline,attachments:j.attachments}));
+   const onNativeSession=raw=>{
+    const context=nativeContexts.get(j.id);if(!context||typeof raw?.sessionId!=='string'||!raw.sessionId||typeof raw.cwd!=='string')throw Object.assign(Error('原生会话缺少可信目录绑定'),{executionUnknown:true});
+    const actual=fs.realpathSync.native(raw.cwd);if(!fs.statSync(actual).isDirectory())throw Object.assign(Error('原生工作目录不可用'),{executionUnknown:true});
+    const same=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
+    if(context.selectedWorkspaceRoot!==null&&!same(actual,fs.realpathSync.native(context.selectedWorkspaceRoot))||context.nativeSession?.sessionId&&context.nativeSession.sessionId!==raw.sessionId)throw Object.assign(Error('原生会话与冻结目录不一致'),{executionUnknown:true});
+    executionLeases.bindWorkspace(parentLease,actual);
+    const next={...context,workspaceRoot:actual,nativeSession:{sessionId:raw.sessionId}};saveNative(next);nativeContexts.set(j.id,next);
+   };
+   return withWorkRelayBudget({ledger:j.relayLedger,persist:()=>save(j)},()=>agent.handle(j.message,emit,{signal:controller.signal,jobId:j.id,parentLease,nativeWorkspacePath:budgetMs===null?selectedWorkspace:undefined,onNativeSession,requestId:j.requestId,retryRunId,sourceJobId,policy:j.policy,deadline:j.deadline,attachments:j.attachments}));
   });
   // 适配器收到 signal 后负责终止进程树；必须等待实际清理结束，才能允许新工作。
   const done=(async()=>{
@@ -180,9 +214,22 @@ export function createJobs({cwd=process.cwd(),createAgent=createChat,budgetMs=cr
   })();
   promises.set(j.id,done);return j;
  },
+ async reconcile(id){
+  if(closeRequested)throw Error('服务已关闭');
+  const j=records.get(id);if(!j||j.readOnly)throw Error('工作原始记录无法核验');
+  if(reconciling.has(id))return reconciling.get(id);
+  if(j.externalExecutionStatus!=='unknown')return j;
+  const context=nativeContexts.get(id);
+  if(j.deadline!==null||!context){j.recovery={status:'unknown',reason:'missing_frozen_native_context'};save(j);return j;}
+  const promise=(async()=>{
+   let proof;try{proof=await inspectNative({cwd,job:{...j,...context,id:j.id}});}catch{proof=null;}
+   if(closeRequested)return j;
+   return applyNativeInspection(j,context,proof);
+  })().finally(()=>reconciling.delete(id));reconciling.set(id,promise);return promise;
+ },
  get:id=>records.get(id),events:(id,after=0)=>(records.get(id)?.events||[]).filter(e=>e.eventId>after),list:()=>[...records.values()].sort((a,b)=>a.startedAt.localeCompare(b.startedAt)),active:()=>active,
  async amend(id,{message,requestId}={}){
-  const source=records.get(id);if(!source)throw new Error('原工作不存在');
+  const source=records.get(id);if(!source)throw new Error('原工作不存在');if(source.readOnly||typeof source.message!=='string')throw new Error('原始契约无法核验，不能继续原工作');
   if(typeof message!=='string'||!message.trim()||message.length>30000||typeof requestId!=='string'||!requestId||requestId.length>150)throw new Error('纠正要求或请求标识无效');
   const originalContract=source.retryRunId?prepareRetry(cwd,source.retryRunId,source.policy||policySnapshot()):null;
   const context='原目标与此前要求：\n'+source.message+(originalContract?'\n原继续运行：'+source.retryRunId+'\n原契约：'+JSON.stringify(originalContract):'')+'\n\n原工作记录：'+source.id+'；原运行：'+(source.runId||'未记录运行标识')+'。先核查当前文件，已经发生的改动不会自动回滚。\n\n用户确认的新补充或纠正：\n'+message+'\n\n请根据以上完整要求重新制定契约并独立验收。不得声称旧验收覆盖新要求；范围变化建立新授权。';
@@ -192,15 +239,50 @@ export function createJobs({cwd=process.cwd(),createAgent=createChat,budgetMs=cr
   if(amendments.has(requestId)){const entry=amendments.get(requestId);if(entry.id!==id||entry.message!==message)throw new Error('请求标识冲突');return entry.promise;}
   if(closeRequested||paused||maintenance||amending||(active&&active!==id))throw new Error('当前不能纠正此工作，请恢复接单或等待当前工作结束');
   const file=path.join(cwd,'.agis','amendments',crypto.createHash('sha256').update(requestId).digest('hex')+'.json');
-  let saved;if(fs.existsSync(file)){saved=JSON.parse(fs.readFileSync(file,'utf8'));if(saved.sourceJobId!==id||saved.message!==message)throw new Error('请求标识冲突');if(saved.cancelled)throw new Error('纠正请求已取消，请重新确认');}
-  const request={...saved,sourceJobId:id,message,requestId,status:'pending',createdAt:saved?.createdAt||new Date().toISOString()};writeJson(file,request);amending=request;
+  let saved;if(fs.existsSync(file)){saved=JSON.parse(fs.readFileSync(file,'utf8'));if(saved.sourceJobId!==id||saved.message!==message)throw new Error('请求标识冲突');if(saved.cancelled||(saved.sourceStopSequence||0)!==(source.explicitStopSequence||0))throw new Error('纠正请求已取消或撤销，请创建新请求');}
+  const request={...saved,sourceJobId:id,sourceStopSequence:source.explicitStopSequence||0,message,requestId,status:'pending',createdAt:saved?.createdAt||new Date().toISOString()};writeJson(file,request);amending=request;
   const promise=(async()=>{try{await api.stop(id,{amendment:true});if(request.cancelled)throw new Error('纠正请求已取消');const job=api.submit({message:context,requestId,sourceJobId:id,attachments:(source.attachments||[]).map(a=>a.id)},{displayMessage:message});request.status='submitted';request.jobId=job.id;writeJson(file,request);return job;}finally{amending=null;amendments.delete(requestId);}})();
   amendments.set(requestId,{id,message,promise});return promise;
  },
- async stop(id,{amendment=false}={}){if(!amendment){const pendingDir=path.join(cwd,'.agis','amendments');if(fs.existsSync(pendingDir))for(const entry of fs.readdirSync(pendingDir).filter(n=>/^[a-f0-9]{64}\.json$/.test(n))){const file=path.join(pendingDir,entry);let pending;try{pending=JSON.parse(fs.readFileSync(file,'utf8'));}catch{continue;}if(pending.sourceJobId===id&&pending.status==='pending')writeJson(file,{...pending,cancelled:true});}}if(!amendment&&amending?.sourceJobId===id){amending.cancelled=true;writeJson(path.join(cwd,'.agis','amendments',crypto.createHash('sha256').update(amending.requestId).digest('hex')+'.json'),amending);}const parent=parentLeases.get(id);const c=controllers.get(id);try{if(parent&&executionLeases)executionLeases.stopParent(parent,'user_cancelled');}finally{if(c&&!c.signal.aborted)requestAbort(records.get(id),c,'user_cancelled');}if(c){
-  if(!c.signal.aborted){const j=records.get(id);requestAbort(j,c,Date.now()>=Date.parse(j.deadline)?'budget_exceeded':'user_cancelled');}
-  await promises.get(id);
- }await learning.cancel(id,'user_cancelled');if(parent&&executionLeases){const settled=await executionLeases.waitParent(parent);if(settled.status==='execution_unknown'){const j=records.get(id);j.externalExecutionStatus='unknown';j.reason=j.reason==='native_stop_unconfirmed'?j.reason:'child_execution_unknown';event(j,{type:'phase',phase:'interrupted',needsUser:true,reason:j.reason});}}return records.get(id);},
+ async stop(id,{amendment=false}={}){
+  let persistenceFailure;
+  const source=records.get(id);
+  if(source?.readOnly)return source;
+  if(!amendment){
+   if(amending?.sourceJobId===id)amending.cancelled=true;
+   if(source){source.explicitStopSequence=(Number.isSafeInteger(source.explicitStopSequence)?source.explicitStopSequence:0)+1;try{save(source);}catch(error){persistenceFailure=error;}}
+  }
+  try{
+   if(!amendment){
+    const pendingDir=path.join(cwd,'.agis','amendments');
+    if(fs.existsSync(pendingDir))for(const entry of fs.readdirSync(pendingDir).filter(n=>/^[a-f0-9]{64}\.json$/.test(n))){
+     const file=path.join(pendingDir,entry);let pending;try{pending=JSON.parse(fs.readFileSync(file,'utf8'));}catch{continue;}
+     if(pending.sourceJobId===id&&pending.status==='pending')writeJson(file,{...pending,cancelled:true});
+    }
+    if(amending?.sourceJobId===id){amending.cancelled=true;writeJson(path.join(cwd,'.agis','amendments',crypto.createHash('sha256').update(amending.requestId).digest('hex')+'.json'),amending);}
+   }
+  }catch(error){persistenceFailure=error;}
+  const parent=parentLeases.get(id),controller=controllers.get(id);
+  try{if(parent&&executionLeases)executionLeases.stopParent(parent,'user_cancelled');}catch(error){persistenceFailure ||= error;}
+  finally{if(controller&&!controller.signal.aborted)try{const j=records.get(id);requestAbort(j,controller,j.deadline!==null&&Date.now()>=Date.parse(j.deadline)?'budget_exceeded':'user_cancelled');}catch(error){persistenceFailure ||= error;}}
+  if(controller)await promises.get(id);
+  await learning.cancel(id,'user_cancelled');
+  if(parent&&executionLeases){
+   const settled=await executionLeases.waitParent(parent);
+   if(settled.status==='execution_unknown'){const j=records.get(id);j.externalExecutionStatus='unknown';j.reason=j.reason==='native_stop_unconfirmed'?j.reason:'child_execution_unknown';event(j,{type:'phase',phase:'interrupted',needsUser:true,reason:j.reason});}
+  }
+  if(!controller&&source?.deadline===null&&source.externalExecutionStatus==='unknown'){
+   const context=nativeContexts.get(id);
+   if(context){
+    if(!nativeStops.has(id)){
+     const stopping=(async()=>{let proof;try{proof=await stopNative({cwd,job:{...source,...context,id:source.id}});}catch{proof=null;}return applyNativeInspection(source,context,proof);})().finally(()=>nativeStops.delete(id));nativeStops.set(id,stopping);
+    }
+    await nativeStops.get(id);
+   }
+  }
+  if(persistenceFailure)throw persistenceFailure;
+  return records.get(id);
+ },
  };return api;
  }catch(error){releaseLock();throw error;}
 }

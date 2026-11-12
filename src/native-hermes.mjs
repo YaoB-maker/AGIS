@@ -38,13 +38,19 @@ export function nativeInvocation(env=process.env) {
 }
 
 export function createNativeHermesAgent({cwd=process.cwd(),spawnProcess=spawn,invocation=nativeInvocation}={}) {
-  return {name:'hermes', async handle(message,emit=()=>{},{signal,jobId=crypto.randomUUID(),requestId=jobId,attachments=[],retryRunId}={}) {
+  return {name:'hermes', async handle(message,emit=()=>{},{signal,jobId=crypto.randomUUID(),requestId=jobId,attachments=[],retryRunId,onNativeSession,nativeWorkspacePath}={}) {
     signal?.throwIfAborted();
     if(retryRunId)throw new Error('旧管线运行不能作为原生会话自动重放，请在原生会话中明确续做');
     const {python,script}=invocation();
     const stateDir=path.join(cwd,'.agis','native-hermes');fs.mkdirSync(stateDir,{recursive:true});
     const stateFile=path.join(stateDir,crypto.createHash('sha256').update(String(requestId)).digest('hex')+'.json');
-    const workspace=workspaceState(cwd).selectedPath;
+    const currentWorkspace=workspaceState(cwd,{verifySelected:true}).selectedPath;
+    let workspace=nativeWorkspacePath===undefined?currentWorkspace:nativeWorkspacePath;
+    if(workspace!==null){
+      if(typeof workspace!=='string'||!path.isAbsolute(workspace))throw new Error('冻结工作目录必须是本机绝对路径');
+      workspace=fs.realpathSync.native(workspace);if(!fs.statSync(workspace).isDirectory())throw new Error('冻结工作目录不可核验');
+    }
+    if((process.platform==='win32'?workspace?.toLowerCase():workspace)!==(process.platform==='win32'?currentWorkspace?.toLowerCase():currentWorkspace))throw new Error('当前选择目录与提交时冻结目录不一致，请重新确认工作');
     const workspaceKey=workspace?crypto.createHash('sha256').update(process.platform==='win32'?workspace.toLowerCase():workspace).digest('hex'):null;
     const bindingFile=workspaceKey?path.join(stateDir,'bindings',workspaceKey+'.json'):path.join(stateDir,'conversation.json');
     const request={message:String(message),input_id:String(requestId),state_file:stateFile,binding_file:bindingFile,workspace_path:workspace};
@@ -100,6 +106,16 @@ export function createNativeHermesAgent({cwd=process.cwd(),spawnProcess=spawn,in
           const key=activePrompts.get(event.promptId);
           if(!key||!questions.has(key))return;
           questions.delete(key);activePrompts.delete(event.promptId);emit({...publicNativeEvent(event),promptId:key});if(!questions.size)emit({type:'phase',phase:'executing',needsUser:false,reason:null});return;
+        }
+        if(event.type==='native_session'){
+          try{
+            if(typeof event.cwd!=='string'||!path.isAbsolute(event.cwd))throw new Error('Hermes 实际工作目录缺失');
+            const actual=fs.realpathSync.native(event.cwd),latest=workspaceState(cwd,{verifySelected:true}).selectedPath;
+            const same=(a,b)=>process.platform==='win32'?a?.toLowerCase()===b?.toLowerCase():a===b;
+            if(!fs.statSync(actual).isDirectory()||!same(latest,workspace)||(workspace&&!same(actual,workspace)))throw new Error('Hermes 实际工作目录与本次选择不一致');
+            const callback=onNativeSession?.({sessionId:event.sessionId,cwd:actual,profile:event.profile,gateway:event.gateway,model:event.model});
+            if(callback&&typeof callback.then==='function'){Promise.resolve(callback).catch(()=>{});throw new Error('原生会话主机绑定必须同步完成');}
+          }catch(error){throw Object.assign(error,{executionUnknown:true});}
         }
         if(['native_session','native_delta','log','status'].includes(event.type)){
           emit(publicNativeEvent(event));

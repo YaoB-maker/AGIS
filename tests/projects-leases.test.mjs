@@ -46,6 +46,50 @@ test('unknown project planner retains shared gate after stop and manager restart
  assert.throws(()=>f.leases.openParent({workId:'new-work',workspaceRoot:f.cwd}),e=>e.code==='execution_unknown');
 });
 
+for(const status of ['stopping','pausing','stopped','recovering'])test(`restart preserves an unsettled phase lease when the local goal says ${status}`,async t=>{
+ const f=await fixture(t),m=f.open(),{p,g}=f.goal(m);
+ await m.plan(p.id,g.id,{revision:1,requestId:'plan'});await m.close();
+ const file=path.join(f.cwd,'.agis','projects',p.id,'goals',g.id+'.json'),saved=JSON.parse(fs.readFileSync(file,'utf8'));
+ const workId='legacy:'+g.id+':crash-window',parent=f.leases.openParent({workId,workspaceRoot:saved.workspace.root,kind:'legacy_project'});
+ const writer=await f.leases.acquireWriter(parent,{workId:workId+':stage'});f.leases.markUnknown(parent);
+ saved.status=status;saved.requestedStop=status==='pausing'?'pause':'stop';saved.executionLeaseWorkId=workId;
+ saved.processes=[{pid:2147483647,closed:false,phase:'stage'}];
+ fs.writeFileSync(file,JSON.stringify(saved));
+ const restarted=f.open({processAlive:()=>false}),loaded=restarted.getGoal(p.id,g.id);
+ assert.equal(loaded.executionUnknown,true);assert.equal(loaded.reason,'execution_unknown');assert.equal(loaded.needsUser,true);
+ assert.notEqual(loaded.status,'stopped');assert.equal(loaded.requestedStop,saved.requestedStop);
+ restarted.stop(p.id,g.id,{requestId:'stop-unknown'});assert.equal(restarted.getGoal(p.id,g.id).reason,'execution_unknown');
+ assert.equal(f.leases.snapshot().writer.generation,writer.generation);
+ assert.throws(()=>f.leases.openParent({workId:'new-work',workspaceRoot:f.cwd}),e=>e.code==='execution_unknown');
+ await restarted.close();const again=f.open();assert.equal(again.getGoal(p.id,g.id).executionUnknown,true);
+});
+
+test('a phase lease admitted before its goal binding was saved cannot be replayed after restart',async t=>{
+ let calls=0;const f=await fixture(t,{runPlanner:async()=>{calls++;return {questions:['fixture question']};}}),m=f.open(),{p,g}=f.goal(m);
+ await m.plan(p.id,g.id,{revision:1,requestId:'plan'});await m.close();
+ const file=path.join(f.cwd,'.agis','projects',p.id,'goals',g.id+'.json'),saved=JSON.parse(fs.readFileSync(file,'utf8'));
+ const orphanId='legacy:'+g.id+':unsaved-phase';f.leases.openParent({workId:orphanId,workspaceRoot:saved.workspace.root,kind:'legacy_project'});
+ saved.status='planning';fs.writeFileSync(file,JSON.stringify(saved));
+ const restarted=f.open(),loaded=restarted.getGoal(p.id,g.id);
+ assert.equal(loaded.executionUnknown,true);assert.equal(loaded.executionLeaseWorkId,orphanId);assert.equal(loaded.reason,'execution_unknown');
+ assert.equal(calls,1);assert.throws(()=>f.leases.openParent({workId:'new-work',workspaceRoot:f.cwd}),e=>e.code==='execution_unknown');
+});
+
+test('stop still aborts an active controller after its execution becomes unknown',async t=>{
+ let signal;const f=await fixture(t,{runPlanner:async input=>{signal=input.signal;throw Object.assign(Error('fixture unknown exit'),{executionUnknown:true});}}),m=f.open(),{p,g}=f.goal(m);
+ const rename=fs.renameSync;let stopped=false;
+ fs.renameSync=(from,to)=>{
+  const unknown=String(to).endsWith(g.id+'.json')&&JSON.parse(fs.readFileSync(from,'utf8')).executionUnknown===true;
+  const result=rename(from,to);
+  if(unknown&&!stopped){stopped=true;m.stop(p.id,g.id,{requestId:'stop-unknown-controller'});}
+  return result;
+ };
+ try{await m.plan(p.id,g.id,{revision:1,requestId:'plan'});}finally{fs.renameSync=rename;}
+ assert.equal(stopped,true);assert.equal(signal.aborted,true);
+ const loaded=m.getGoal(p.id,g.id);assert.equal(loaded.executionUnknown,true);assert.equal(loaded.reason,'execution_unknown');assert.equal(loaded.needsUser,true);
+ assert.notEqual(loaded.status,'stopped');assert.equal(f.leases.snapshot().writer.state,'execution_unknown');
+});
+
 test('invocation accounting charges actual cleanup duration beyond timeout',async t=>{
  let clock=0;const f=await fixture(t,{now:()=>clock,runPlanner:async({signal})=>invokeAgent({adapterId:'claude',signal,timeoutMs:10},async()=>{clock+=75;return {questions:['fixture question']};})});
  const m=f.open(),{p,g}=f.goal(m);await m.plan(p.id,g.id,{revision:1,requestId:'plan'});

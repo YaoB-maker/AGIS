@@ -92,14 +92,14 @@
   结果: PASS
   证据: docs/reviews/2026-11-12-result-return-validation.md
 
-- [ ] T-110 恢复父子任务和目录/回执绑定
+- [x] T-110 恢复父子任务和目录/回执绑定
   类型: 开发
   依赖: T-107, T-109
-  文件: src/jobs.mjs, src/projects.mjs, src/chat-workspace.mjs, src/native-hermes.mjs, tools/hermes-gateway.py, tests/
+  文件: src/recovery-backup.mjs, src/native-recovery.mjs, src/jobs.mjs, src/execution-leases.mjs, src/projects.mjs, src/chat-workspace.mjs, src/native-hermes.mjs, tools/hermes-gateway.py, tests/
   验收: HC-02/03/06；FR-02至06；R-01/03/07/08关闭
   验证: cwd漂移、四窗口、stopping、Gateway实例变化、迁移备份/损坏/回退测试
-  结果: 未执行
-  证据: 待生成
+  结果: PASS
+  证据: docs/reviews/2026-11-12-native-recovery-validation.md
 
 - [ ] T-111 独立验收、manifest与采用对账
   类型: 开发

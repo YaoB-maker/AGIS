@@ -72,19 +72,170 @@ class PromptGenerations:
         return dict(prompt)
 
 
-async def refresh_prompt_snapshot(client, sid, admission, pending, process_event, emit):
+def canonical_workspace(value):
+    if not isinstance(value, str) or not value or not Path(value).is_absolute():
+        raise RuntimeError("Hermes 工作目录缺失或不是绝对路径")
+    try:
+        root = Path(value).resolve(strict=True)
+        if not root.is_dir():
+            raise ValueError("not a directory")
+    except (OSError, ValueError) as error:
+        raise RuntimeError("Hermes 工作目录不存在或不可核验") from error
+    return str(root)
+
+
+def validate_snapshot_workspace(snapshot, workspace_path, binding, expected_sid=None):
+    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("session_id"), str) or not snapshot["session_id"]:
+        raise RuntimeError("Hermes 未返回原生会话标识")
+    if expected_sid is not None and snapshot["session_id"] != expected_sid:
+        raise RuntimeError("Hermes 恢复会话标识漂移")
+    actual = canonical_workspace(snapshot.get("info", {}).get("cwd"))
+    for expected in ([workspace_path] if workspace_path is not None else []) + ([binding.get("cwd")] if binding else []):
+        if os.path.normcase(canonical_workspace(expected)) != os.path.normcase(actual):
+            raise RuntimeError("Hermes 实际工作目录与冻结目录或既有绑定不一致")
+    if binding.get("session_id") and binding["session_id"] != snapshot["session_id"]:
+        raise RuntimeError("Hermes 会话与既有绑定不一致，未覆盖旧证据")
+    return actual
+
+
+def validate_recovery_state(state):
+    if not isinstance(state, dict):
+        raise RuntimeError("Hermes 持久回执损坏")
+    if state.get("admission_id") and not state.get("session_id"):
+        raise RuntimeError("原回合缺少会话标识，结果未知，不创建替代会话")
+    if state.get("submission_attempted") and not state.get("admission_id"):
+        raise RuntimeError("原请求接收状态未知，不自动重新提交")
+
+
+def validate_original_receipt(receipt, sid, admission, state=None):
+    if (not isinstance(receipt, dict) or receipt.get("admission_id") != admission
+            or not isinstance(receipt.get("ref"), dict) or receipt["ref"].get("session_id") != sid):
+        raise RuntimeError("Hermes 权威回执不属于原会话与原请求")
+    if state is not None:
+        if state.get("authority_epoch") is not None and state["authority_epoch"] != receipt.get("authority_epoch"):
+            raise RuntimeError("Hermes 原回合权威版本不一致")
+        if PromptGenerations.valid_generation(state.get("execution_generation")) and (
+                not PromptGenerations.valid_generation(receipt.get("execution_generation"))
+                or state["execution_generation"] != receipt["execution_generation"]):
+            raise RuntimeError("Hermes 回执执行代次与原回合冻结代次不一致")
+    return receipt
+
+
+async def open_native_session(client, request, state, binding):
+    validate_recovery_state(state)
+    sid = state.get("session_id") or binding.get("session_id")
+    if sid:
+        snapshot = await client.rpc("session.resume", session_id=sid)
+    else:
+        workspace = request.get("workspace_path")
+        title = "AGIS · " + (Path(workspace).name if workspace else "工作会话") + " · " + request["input_id"][:12]
+        snapshot = await client.rpc("session.create", source="gui", title=title,
+                                    request_id=request["input_id"], follow_profile_config=True,
+                                    **({"cwd": workspace, "cwd_explicit": True} if workspace else {}))
+    actual = validate_snapshot_workspace(snapshot, request.get("workspace_path"), binding, sid)
+    return snapshot["session_id"], snapshot, actual
+
+
+async def admit_original_prompt(client, request, state, snapshot, save_state):
+    validate_recovery_state(state)
+    if state.get("admission_id"):
+        return state["admission_id"]
+    if snapshot.get("running") or any(p.get("status") in ("queued", "started", "unknown") for p in snapshot.get("pending", [])):
+        raise RuntimeError("该 Hermes 会话还有未结束回合，不自动追加或重发")
+    state["submission_attempted"] = True
+    save_state(state)
+    receipt = await client.rpc("prompt.submit", session_id=state["session_id"], input_id=request["input_id"], text=request["message"])
+    admission = receipt.get("admission_id")
+    if not isinstance(admission, str) or not admission:
+        raise RuntimeError("Hermes 未返回持久回执；结果未知，不自动重发")
+    validate_original_receipt(receipt, state["session_id"], admission)
+    state["admission_id"] = admission
+    if PromptGenerations.valid_generation(receipt.get("authority_epoch")):
+        state["authority_epoch"] = receipt["authority_epoch"]
+    if PromptGenerations.valid_generation(receipt.get("execution_generation")):
+        state["execution_generation"] = receipt["execution_generation"]
+    save_state(state)
+    return admission
+
+
+async def read_existing_native_receipt(client, request, state, binding, gateway_instance=None):
+    validate_recovery_state(state)
+    sid, admission = state.get("session_id"), state.get("admission_id")
+    if not sid or not admission:
+        raise RuntimeError("原生恢复检查缺少原会话或原请求标识")
+    if state.get("gateway_instance_id") and state["gateway_instance_id"] != gateway_instance:
+        raise RuntimeError("Hermes Gateway 实例已变化，保留未知状态")
+    snapshot = await client.rpc("session.resume", session_id=sid)
+    actual = validate_snapshot_workspace(snapshot, request.get("workspace_path"), binding, sid)
+    receipt = validate_original_receipt(await client.rpc("prompt.receipt", session_id=sid, admission_id=admission), sid, admission, state)
+    return sid, admission, actual, receipt
+
+
+def format_native_proof(receipt, sid, admission, actual, gateway_instance, allow_generationless=False):
+    result = {"ok": False, "status": "unknown", "sessionId": sid, "admissionId": admission, "workspaceRoot": actual}
+    if isinstance(gateway_instance, str) and gateway_instance:
+        result["gatewayInstanceId"] = gateway_instance
+    for source, target in (("authority_epoch", "gatewayEpoch"), ("execution_generation", "executionGeneration")):
+        if PromptGenerations.valid_generation(receipt.get(source)):
+            result[target] = receipt[source]
+    if all(key in result for key in ("gatewayInstanceId", "gatewayEpoch")) and ("executionGeneration" in result or allow_generationless) and receipt.get("status") in ("queued", "started", "unknown", "terminal"):
+        result.update(ok=receipt["status"] != "unknown", status=receipt["status"], outcome=receipt.get("outcome"))
+    return result
+
+
+async def inspect_native_state(client, request, state, binding, gateway_instance=None):
+    sid, admission, actual, receipt = await read_existing_native_receipt(client, request, state, binding, gateway_instance)
+    return format_native_proof(receipt, sid, admission, actual, gateway_instance)
+
+
+async def stop_existing_native_state(client, request, state, binding, gateway_instance=None, max_polls=20, wait=None):
+    sid, admission, actual, receipt = await read_existing_native_receipt(client, request, state, binding, gateway_instance)
+    proof = format_native_proof(receipt, sid, admission, actual, gateway_instance)
+    if receipt.get("status") == "terminal":
+        if not isinstance(receipt.get("outcome"), str) or not receipt["outcome"]:
+            return {**proof, "ok": False, "status": "unknown", "reason": "missing_native_outcome"}
+        return proof
+    queued_without_generation = receipt.get("status") == "queued" and receipt.get("execution_generation") is None
+    if (receipt.get("status") not in ("queued", "started")
+            or not isinstance(gateway_instance, str) or not gateway_instance
+            or not PromptGenerations.valid_generation(receipt.get("authority_epoch"))
+            or (not queued_without_generation and not PromptGenerations.valid_generation(receipt.get("execution_generation")))):
+        return {**proof, "ok": False, "status": "unknown", "reason": "native_stop_authority_unconfirmed"}
+    frozen = {**state, "authority_epoch": receipt["authority_epoch"]}
+    if PromptGenerations.valid_generation(receipt.get("execution_generation")):
+        frozen["execution_generation"] = receipt["execution_generation"]
+    await client.rpc("prompt.cancel", session_id=sid, admission_id=admission)
+    for attempt in range(min(20, max_polls)):
+        current = validate_original_receipt(await client.rpc("prompt.receipt", session_id=sid, admission_id=admission), sid, admission, frozen)
+        if current.get("status") == "terminal":
+            terminal = format_native_proof(current, sid, admission, actual, gateway_instance, allow_generationless=queued_without_generation)
+            if not isinstance(current.get("outcome"), str) or not current["outcome"]:
+                return {**terminal, "ok": False, "status": "unknown", "reason": "missing_native_outcome"}
+            return terminal
+        if current.get("status") not in ("queued", "started"):
+            break
+        if attempt + 1 < min(20, max_polls):
+            await (wait or asyncio.sleep)(0.25)
+    return {**proof, "ok": False, "status": "unknown", "reason": "native_stop_unconfirmed"}
+
+
+async def refresh_prompt_snapshot(client, sid, admission, pending, process_event, emit, workspace_path=None, binding=None, state=None):
     """Reconcile a replay gap using the same session, without submitting any input."""
     receipt = await client.rpc("prompt.receipt", session_id=sid, admission_id=admission)
     if (not isinstance(receipt, dict) or receipt.get("status") != "started"
             or not pending.valid_generation(receipt.get("execution_generation"))
-            or receipt.get("admission_id", admission) != admission
-            or receipt.get("session_id", sid) != sid):
+            or receipt.get("admission_id") != admission
+            or not isinstance(receipt.get("ref"), dict) or receipt["ref"].get("session_id") != sid):
         emit("status", text="原 Hermes 回合暂无可确认执行代次，待回应问题尚未恢复")
         return False
     generation = receipt["execution_generation"]
+    if state is not None:
+        validate_original_receipt(receipt, sid, admission, state)
     snapshot = await client.rpc("session.resume", session_id=sid)
     if not isinstance(snapshot, dict) or snapshot.get("session_id") != sid:
         raise RuntimeError("Hermes 快照会话不匹配，未恢复待回应问题")
+    if binding is not None:
+        validate_snapshot_workspace(snapshot, workspace_path, binding, sid)
     prompts = snapshot.get("prompts")
     if not isinstance(prompts, list) or any(
             not isinstance(prompt, dict)
@@ -114,6 +265,10 @@ async def run(request):
     binding_file = Path(request["binding_file"])
     state = json.loads(state_file.read_text(encoding="utf-8")) if state_file.exists() else {}
     binding = json.loads(binding_file.read_text(encoding="utf-8")) if binding_file.exists() else {}
+    request["_recovery_read_only"] = isinstance(state, dict) and bool(state.get("admission_id"))
+    validate_recovery_state(state)
+    if not isinstance(binding, dict):
+        raise RuntimeError("Hermes 会话绑定损坏")
     discovery = discover_gateway_endpoint(HOME, timeout=5)
     if discovery.state != "ready" or discovery.endpoint is None:
         raise RuntimeError("Hermes Gateway 未就绪；请启动 Hermes。未使用替代实例。")
@@ -137,49 +292,40 @@ async def run(request):
         return stopped
 
     async with connect_gateway(endpoint=discovery.endpoint) as client:
-        if stop_queued():
+        requested_stop = stop_queued()
+        if requested_stop and not state.get("admission_id"):
             emit("result", ok=False, text="", outcome="interrupted", error="已停止，未创建回合")
             return
-        sid = state.get("session_id") or binding.get("session_id")
-        if sid:
-            snapshot = await client.rpc("session.resume", session_id=sid)
-        else:
-            workspace = request.get("workspace_path")
-            title = "AGIS · " + (Path(workspace).name if workspace else "工作会话") + " · " + request["input_id"][:12]
-            snapshot = await client.rpc("session.create", source="gui", title=title,
-                                        request_id=request["input_id"], follow_profile_config=True,
-                                        **({"cwd": workspace, "cwd_explicit": True} if workspace else {}))
-        sid = snapshot["session_id"]
+        sid, snapshot, actual_cwd = await open_native_session(client, request, state, binding)
+        gateway_instance = getattr(discovery.endpoint, "instance_id", None)
+        if state.get("gateway_instance_id") and state["gateway_instance_id"] != gateway_instance:
+            raise RuntimeError("Hermes Gateway 实例已变化，保留旧证据，不提交新回合")
         state["session_id"] = sid
+        if gateway_instance:
+            state["gateway_instance_id"] = gateway_instance
         save(state_file, state)
         info = snapshot.get("info", {})
-        save(binding_file, {"session_id": sid, "profile_home": str(HOME), "model": info.get("model"), "cwd": info.get("cwd")})
-        emit("native_session", sessionId=sid, model=info.get("model"), cwd=info.get("cwd"),
+        if not binding:
+            binding = {"session_id": sid, "profile_home": str(HOME), "model": info.get("model"), "cwd": actual_cwd}
+            save(binding_file, binding)
+        emit("native_session", sessionId=sid, model=info.get("model"), cwd=actual_cwd,
              profile=info.get("profile_name"), gateway=discovery.endpoint.api_origin)
-        # Reuse the durable input ID if an earlier submit response was lost. Never replay
-        # a recorded admission, even after a client crash or model error.
-        admission = state.get("admission_id")
-        if not admission:
-            await asyncio.sleep(0)
-            if stop_queued():
-                emit("result", ok=False, text="", outcome="interrupted", sessionId=sid, error="已停止，未提交请求")
-                return
-            if snapshot.get("running") or any(p.get("status") in ("queued", "started", "unknown") for p in snapshot.get("pending", [])):
-                raise RuntimeError("该 Hermes 会话还有未结束回合，请先在 Hermes 中核查，不自动追加或重发")
-            state["submission_attempted"] = True
-            save(state_file, state)
-            receipt = await client.rpc("prompt.submit", session_id=sid,
-                                       input_id=request["input_id"], text=request["message"])
-            admission = receipt.get("admission_id")
-            if not admission:
-                raise RuntimeError("Hermes 未返回持久回执；结果未知，不自动重发")
-            state["admission_id"] = admission
-            save(state_file, state)
+        await asyncio.sleep(0)
+        requested_stop = stop_queued() or requested_stop
+        if requested_stop and not state.get("admission_id"):
+            emit("result", ok=False, text="", outcome="interrupted", sessionId=sid, error="已停止，未提交请求")
+            return
+        admission = await admit_original_prompt(client, request, state, snapshot, lambda value: save(state_file, value))
         emit("status", text="Hermes 已接收任务，正在处理")
         pending = PromptGenerations()
-        replay = {"needed": False}
+        replay = {"needed": True}
         stopping = False
         cancel_at = None
+        if requested_stop:
+            stopping = True
+            cancel_at = time.monotonic()
+            await client.rpc("prompt.cancel", session_id=sid, admission_id=admission)
+            emit("status", text="已向原回合发送停止请求，等待 Hermes 确认")
 
         def process_event(params):
             if params.get("session_id") != sid:
@@ -215,9 +361,6 @@ async def run(request):
                 replay["needed"] = True
                 emit("status", text="Hermes 事件存在缺口，正在查询原会话快照")
 
-        for prompt in snapshot.get("prompts", []):
-            process_event({"session_id": sid, "type": prompt.get("kind", "") + ".request",
-                           "payload": prompt, "execution_generation": prompt.get("execution_generation")})
         while True:
             while not client.events.empty():
                 frame = client.events.get_nowait()
@@ -225,7 +368,7 @@ async def run(request):
                     raise frame
                 process_event(frame.get("params", {}))
             if replay["needed"]:
-                replay["needed"] = not await refresh_prompt_snapshot(client, sid, admission, pending, process_event, emit)
+                replay["needed"] = not await refresh_prompt_snapshot(client, sid, admission, pending, process_event, emit, workspace_path=request.get("workspace_path"), binding=binding, state=state)
             while not commands.empty():
                 command = commands.get_nowait()
                 if command.get("type") == "stop" and not stopping:
@@ -248,6 +391,7 @@ async def run(request):
                     except Exception:
                         emit("response_ack", requestId=command.get("request_id"), ok=False, error="Hermes 未接受回应，请核查该会话")
             receipt = await client.rpc("prompt.receipt", session_id=sid, admission_id=admission, include_result=True)
+            validate_original_receipt(receipt, sid, admission, state)
             if receipt.get("status") == "terminal":
                 result = receipt.get("result") or {}
                 outcome = receipt.get("outcome")
@@ -261,6 +405,34 @@ async def run(request):
             if cancel_at is not None and time.monotonic() - cancel_at > 12:
                 raise RuntimeError("Hermes 尚未确认停止；请在 Hermes 会话中核查，不自动重发任务")
             await asyncio.sleep(0.3)
+
+
+async def inspect(request):
+    state_file, binding_file = Path(request["state_file"]), Path(request["binding_file"])
+    if not state_file.is_file():
+        raise RuntimeError("原生回执不存在，无法核查")
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    binding = json.loads(binding_file.read_text(encoding="utf-8")) if binding_file.exists() else {}
+    validate_recovery_state(state)
+    discovery = discover_gateway_endpoint(HOME, timeout=5)
+    if discovery.state != "ready" or discovery.endpoint is None:
+        raise RuntimeError("Hermes Gateway 未就绪，无法核查原回合")
+    async with connect_gateway(endpoint=discovery.endpoint) as client:
+        return await inspect_native_state(client, request, state, binding, getattr(discovery.endpoint, "instance_id", None))
+
+
+async def stop_existing(request):
+    state_file, binding_file = Path(request["state_file"]), Path(request["binding_file"])
+    if not state_file.is_file():
+        raise RuntimeError("原生回执不存在，无法停止原回合")
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    binding = json.loads(binding_file.read_text(encoding="utf-8")) if binding_file.exists() else {}
+    validate_recovery_state(state)
+    discovery = discover_gateway_endpoint(HOME, timeout=5)
+    if discovery.state != "ready" or discovery.endpoint is None:
+        raise RuntimeError("Hermes Gateway 未就绪，无法停止原回合")
+    async with connect_gateway(endpoint=discovery.endpoint) as client:
+        return await stop_existing_native_state(client, request, state, binding, getattr(discovery.endpoint, "instance_id", None))
 
 
 async def cleanup(request):
@@ -291,17 +463,24 @@ if __name__ == "__main__":
     request = None
     try:
         request = json.loads(sys.stdin.readline())
-        if request.get("cleanup_only") is True:
+        if request.get("mode") == "inspect":
+            emit("inspection", **asyncio.run(inspect(request)))
+        elif request.get("mode") == "stop_existing":
+            emit("inspection", **asyncio.run(stop_existing(request)))
+        elif request.get("cleanup_only") is True:
             asyncio.run(cleanup(request))
             emit("cleanup_requested")
         else:
             asyncio.run(run(request))
     except Exception as error:
-        uncertain = False
-        if request:
+        uncertain = bool(request and request.get("_recovery_read_only"))
+        if request and request.get("mode") not in ("inspect", "stop_existing") and not uncertain:
             try:
                 asyncio.run(cleanup(request))
             except Exception:
                 uncertain = True
-        emit("bridge_error", error=str(error)[:1500], stopUnconfirmed=uncertain)
+        if request and request.get("mode") in ("inspect", "stop_existing"):
+            emit("inspection", ok=False, status="unknown", error=str(error)[:1500])
+        else:
+            emit("bridge_error", error=str(error)[:1500], stopUnconfirmed=uncertain)
         sys.exit(1)

@@ -238,6 +238,19 @@ for (const action of ['pause', 'stop']) {
   });
 }
 
+for (const status of ['planning', 'stopping']) {
+  test(`pending stop takes precedence over ${status} recovery without dispatching another phase`, async t => {
+    const f = fixture(t), m = f.open(), p = f.project(m), g = await f.approved(m, p);
+    await f.close();
+    f.patchGoal(p.id, g.id, value => { value.status = status; value.requestedStop = 'stop'; value.needsUser = true; });
+    const restarted = f.open(); await flush(); const loaded = restarted.getGoal(p.id, g.id);
+    assert.equal(loaded.status, 'stopped'); assert.equal(loaded.reason, 'user_stopped'); assert.equal(loaded.needsUser, false);
+    assert.equal(loaded.requestedStop, null); assert.deepEqual(f.events.map(e => e.phase), ['plan']);
+    await f.close(); const again = f.open(); await flush();
+    assert.equal(again.getGoal(p.id, g.id).status, 'stopped'); assert.deepEqual(f.events.map(e => e.phase), ['plan']);
+  });
+}
+
 test('autoRecover false leaves crash records untouched and does not invoke recovery', async t => {
   const f = fixture(t), m = f.open(), p = f.project(m), g = await f.approved(m, p);
   await f.close(); f.patchGoal(p.id, g.id, value => { value.status = 'recovering'; });

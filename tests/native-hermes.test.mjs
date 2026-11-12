@@ -36,7 +36,7 @@ test('原生审批公开事件只保留允许字段并脱敏，不泄漏原始�
 });
 test('原生会话公开字段也脱敏且不转发未知调试字段',async t=>{
   const f=fixture(t,(c,send,close)=>{if(c.message){
-    send({type:'native_session',sessionId:'native-safe',model:'model api_key=synthetic-model-key',debug:'Bearer synthetic-debug-key'});
+    send({type:'native_session',sessionId:'native-safe',cwd:f.cwd,model:'model api_key=synthetic-model-key',debug:'Bearer synthetic-debug-key'});
     send({type:'result',ok:true,text:'done',outcome:'completed'});close();
   }});
   await f.agent.handle('test safe native session metadata',f.emit,{jobId:'metadata-safe'});
@@ -45,7 +45,7 @@ test('原生会话公开字段也脱敏且不转发未知调试字段',async t=>
 });
 
 test('原生入口仅传用户请求和持久标识，不覆盖 Hermes 模型工具权限或注入旧主控提示',async t=>{
-  const f=fixture(t,(c,send,close)=>{if(c.message){assert.equal(c.message,'读取中文路径');assert.ok(!('model' in c));assert.ok(!('toolsets' in c));assert.ok(!('yolo' in c));send({type:'native_session',sessionId:'native-1',model:'user-model'});send({type:'native_delta',text:'正在读取'});send({type:'result',ok:true,text:'读取完成',outcome:'completed'});close();}});
+  const f=fixture(t,(c,send,close)=>{if(c.message){assert.equal(c.message,'读取中文路径');assert.ok(!('model' in c));assert.ok(!('toolsets' in c));assert.ok(!('yolo' in c));send({type:'native_session',sessionId:'native-1',cwd:f.cwd,model:'user-model'});send({type:'native_delta',text:'正在读取'});send({type:'result',ok:true,text:'读取完成',outcome:'completed'});close();}});
   await f.agent.handle('读取中文路径',f.emit,{jobId:'one',requestId:'stable'});
   assert.equal(f.commands[0].input_id,'stable');assert.ok(f.events.some(e=>e.type==='reply'&&e.text==='读取完成'));
   assert.ok(f.events.some(e=>e.type==='native_delta'));
@@ -162,4 +162,37 @@ test('首次乱序旧代次不能覆盖当前问题，先settled的代次不会�
   for(const generation of [4,5])f.send({type:'native_request',promptId:'settled-first',executionGeneration:generation,kind:'clarify',text:'fixture',choices:[]});
   assert.equal(f.events.filter(e=>e.type==='native_request').length,2);
  }finally{f.send({type:'result',ok:true,text:'fixture',outcome:'completed'});f.close();await work;}
+});
+
+test('主机会话回调取得真实cwd，公开路径仍脱敏',async t=>{
+ const secret='synthetic-native-directory';const prior=process.env.AGIS_NATIVE_TEST_TOKEN;process.env.AGIS_NATIVE_TEST_TOKEN=secret;
+ t.after(()=>{if(prior===undefined)delete process.env.AGIS_NATIVE_TEST_TOKEN;else process.env.AGIS_NATIVE_TEST_TOKEN=prior;});
+ const f=fixture(t,(c,send,close)=>{if(c.message){send({type:'native_session',sessionId:'native',cwd:root});send({type:'result',ok:true,text:'fixture',outcome:'completed'});close();}});
+ const root=path.join(f.cwd,secret);fs.mkdirSync(root);selectWorkspace(f.cwd,root);let session;
+ await f.agent.handle('fixture',f.emit,{onNativeSession:value=>{session=value;}});
+ assert.equal(session.cwd,fs.realpathSync.native(root));assert.doesNotMatch(f.events.find(e=>e.type==='native_session').cwd,/synthetic-native-directory/);
+});
+
+test('主机绑定回调失败会停止并保留executionUnknown',async t=>{
+ const f=fixture(t,(c,send,close)=>{if(c.message){send({type:'native_session',sessionId:'native',cwd:f.cwd});send({type:'result',ok:true,text:'fixture',outcome:'completed'});close();}});
+ await assert.rejects(f.agent.handle('fixture',f.emit,{onNativeSession:()=>{throw Error('binding save failed');}}),e=>e.executionUnknown===true&&/binding save failed/.test(e.message));
+ assert.equal(f.commands.filter(c=>c.type==='stop').length,1);
+});
+
+test('原生会话cwd缺失或偏离选择目录时启动前拒绝',async t=>{
+ const f=fixture(t,(c,send,close)=>{if(c.message){send({type:'native_session',sessionId:'native',cwd:f.cwd});send({type:'result',ok:true,text:'fixture',outcome:'completed'});close();}});
+ const selected=path.join(f.cwd,'selected');fs.mkdirSync(selected);selectWorkspace(f.cwd,selected);
+ await assert.rejects(f.agent.handle('fixture',f.emit),e=>e.executionUnknown===true&&/目录/.test(e.message));
+ assert.equal(f.events.some(e=>e.type==='native_session'),false);
+});
+
+test('主机冻结工作区与排队后选择不一致时不启动原生进程',async t=>{
+ const f=fixture(t,(c,send,close)=>{if(c.message){send({type:'result',ok:true,text:'fixture',outcome:'completed'});close();}});
+ const first=path.join(f.cwd,'first'),next=path.join(f.cwd,'next');fs.mkdirSync(first);fs.mkdirSync(next);
+ selectWorkspace(f.cwd,first);const frozen=fs.realpathSync.native(first);selectWorkspace(f.cwd,next);
+ await assert.rejects(f.agent.handle('fixture',f.emit,{nativeWorkspacePath:frozen}),/目录/);
+ await assert.rejects(f.agent.handle('fixture',f.emit,{nativeWorkspacePath:null}),/目录/);
+ assert.equal(f.commands.length,0);
+ await f.agent.handle('fixture',f.emit,{nativeWorkspacePath:fs.realpathSync.native(next)});
+ assert.equal(f.commands[0].workspace_path,fs.realpathSync.native(next));
 });

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import {openDispatchStore} from './dispatch-store.mjs';
 import {dispatchError} from './dispatch-contract.mjs';
+import {ensureRecoveryBackup} from './recovery-backup.mjs';
 
 const registries=new Map(),terminal=new Set(['completed','stopped']);
 const copy=value=>structuredClone(value);
@@ -45,6 +46,7 @@ function createRegistry(cwd){
     }
   }
   try{
+    ensureRecoveryBackup(cwd);
     for(const record of Object.values(state.parents))if(!terminal.has(record.status))record.status='execution_unknown';
     if(state.writer)state.writer.state='execution_unknown';
     persist(state);
@@ -139,10 +141,17 @@ function createRegistry(cwd){
       const record=parent(handle);
       mutate(next=>{next.parents[record.workId].status='execution_unknown';next.parents[record.workId].reason=reason;});
     },
-    restoreUnknown({workId,workspaceRoot,reason='restart_unreconciled'}){
+    restoreUnknown({workId,workspaceRoot,reason='restart_unreconciled',kind}){
       if(!validId(workId))throw dispatchError('invalid_context','Invalid recovered parent');
       const generation=state.parents[workId]?.generation||crypto.randomUUID();
-      mutate(next=>{next.parents[workId]={...next.parents[workId],workId,generation,workspaceRoot,exclusive:true,status:'execution_unknown',children:next.parents[workId]?.children||[],reason};});
+      mutate(next=>{next.parents[workId]={...next.parents[workId],workId,generation,workspaceRoot,kind:next.parents[workId]?.kind||kind||'recovered',exclusive:true,status:'execution_unknown',children:next.parents[workId]?.children||[],reason};});
+    },
+    reconcileNativeParent({workId,generation,proof}){
+      const record=state.parents[workId];
+      if(!record||record.generation!==generation)throw dispatchError('invalid_lease','Recovered parent generation does not match');
+      if(record.status!=='execution_unknown'||record.kind!=='native_job'||record.children.length||state.writer?.parentId===workId)throw dispatchError('execution_unknown','An unreconciled child or writer still holds this work');
+      if(proof?.source!=='native_gateway_inspection'||proof.status!=='terminal'||proof.controllerWorkId!==workId||typeof proof.sessionId!=='string'||!proof.sessionId||typeof proof.admissionId!=='string'||!proof.admissionId||fs.realpathSync(proof.workspaceRoot)!==fs.realpathSync(record.workspaceRoot))throw dispatchError('invalid_recovery_proof','Native terminal evidence does not match the recovered work');
+      mutate(next=>{const p=next.parents[workId];p.status='completed';p.finishedAt=new Date().toISOString();p.reconciledAt=p.finishedAt;p.reconciliation={source:proof.source,sessionId:proof.sessionId,admissionId:proof.admissionId,status:proof.status};});
     },
     async waitParent(handle){
       for(;;){

@@ -49,6 +49,17 @@ test('unknown writer remains a persistent blocker across registry reconstruction
   assert.throws(()=>b.openParent({workId:'new',workspaceRoot:f.cwd,exclusive:true}),e=>e.code==='execution_unknown');
   assert.equal(b.snapshot().writer.state,'execution_unknown');
 });
+
+test('authoritative native terminal proof may reconcile only its unknown child-free coordinating parent',t=>{
+  const f=fixture(t),a=f.open(),p=a.openParent({workId:'native',workspaceRoot:f.cwd,kind:'native_job',exclusive:true});
+  a.markUnknown(p);a.finishParent(p);
+  const proof={source:'native_gateway_inspection',controllerWorkId:'native',status:'terminal',sessionId:'native1',admissionId:'admit1',workspaceRoot:f.cwd};
+  assert.throws(()=>a.reconcileNativeParent({workId:'native',generation:'wrong',proof}),e=>e.code==='invalid_lease');
+  a.reconcileNativeParent({workId:'native',generation:p.generation,proof});assert.equal(a.busy(),false);
+  const q=a.openParent({workId:'with-child',workspaceRoot:f.cwd,kind:'native_job'});a.addChild(q,'unfinished');a.markUnknown(q);
+  assert.throws(()=>a.reconcileNativeParent({workId:q.workId,generation:q.generation,proof:{...proof,controllerWorkId:q.workId}}),e=>e.code==='execution_unknown');
+  assert.equal(a.busy(),true);
+});
 test('parent finishing early retains admitted child work and blocks a new external parent',async t=>{
   const f=fixture(t),leases=f.open(),p=leases.openParent({workId:'p',workspaceRoot:f.cwd,exclusive:true});
   leases.addChild(p,'child');leases.finishParent(p);

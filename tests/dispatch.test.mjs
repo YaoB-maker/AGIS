@@ -122,6 +122,15 @@ test('old terminal records with oversized event windows are bounded on read with
   assert.ok(Buffer.byteLength(JSON.stringify(result))<2_000_000);assert.equal(result.replayGap,true);assert.ok(result.firstEventId>1);
   assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).batches[receipt.batchId].events.length,200);assert.equal(f.calls(),1);
 });
+
+test('a legal aggregate dispatch record larger than 16MiB can reopen without replay or data loss',async t=>{
+  const f=fixture(t),s=f.open({executeTask:async()=>({status:'ok',summary:'large saved fixture',evidence:{commands:Array(900).fill('x'.repeat(20000))}})});
+  const ctx={...f.context,authorization:{...f.context.authorization,maxTaskMs:20000,maxActiveMs:30000}},input={...f.input,tasks:[{...f.task,budgetMs:20000}]};
+  const receipt=s.submit(input,ctx),result=await done(s,ctx,receipt.batchId);assert.equal(result.status,'succeeded');
+  assert.ok(fs.statSync(path.join(f.cwd,'.agis','dispatch','state.json')).size>16*1024*1024);await s.close();
+  const reopened=f.open();assert.equal(reopened.get(ctx,receipt.batchId).resultId,result.resultId);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(f.cwd,'.agis','dispatch','state.json'),'utf8')).batches[receipt.batchId].tasks[0].result.evidence.commands.length,900);
+});
 test('cancel queued never starts, and running cancel retains the slot until actual cleanup',async t=>{
   const f=fixture(t),gate=deferred(),clean=deferred();let calls=0;
   const s=f.open({executeTask:async({signal})=>{calls++;gate.resolve();await new Promise(r=>signal.addEventListener('abort',r,{once:true}));await clean.promise;return {status:'cancelled',summary:'stopped'};}});

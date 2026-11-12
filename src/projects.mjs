@@ -50,7 +50,7 @@ export function createProjectManager({cwd=process.cwd(),workspaceProvider=worksp
  function save(g){if(g.readOnly)throw fault('损坏目标只读，保留原记录','corrupt_state');g.updatedAt=timestamp();saveRecord(path.join(home,g.projectId,'goals',g.id+'.json'),g);}
  function publicGoal(g){const value=copy(g);delete value.requests;delete value.context;if(g.approval)try{if(g.approval.hash!==approvalHash(project(g.projectId),g)){value.approval.status='revoked';value.approvalValid=false;}}catch{value.approval.status='revoked';value.approvalValid=false;}return value;}
  function revision(g,input){if(input.revision!==g.revision)throw fault('目标版本已变化，请刷新后重新确认','stale_revision');}
- function usable(g){if(closed)throw fault('服务已关闭','service_closed');if(g.readOnly)throw fault('目标记录损坏，保留原文件','corrupt_state');if(g.executionUnknown)throw fault('旧执行尚未确认停止','execution_unknown');}
+ function usable(g,{allowUnknown=false}={}){if(closed)throw fault('服务已关闭','service_closed');if(g.readOnly)throw fault('目标记录损坏，保留原文件','corrupt_state');if(g.executionUnknown&&!allowUnknown)throw fault('旧执行尚未确认停止','execution_unknown');}
  function memo(g,action,input){if(typeof input?.requestId!=='string'||!input.requestId.trim()||input.requestId.length>150)throw fault('需要有效请求标识','invalid_request',400);const key=action+':'+input.requestId,fp=digest({...input,requestId:undefined});const existing=g.requests[key];if(existing&&existing.fingerprint!==fp)throw fault('请求标识已用于不同操作参数','request_conflict');return {key,fp,existing};}
  function remember(g,m){g.requests[m.key]={fingerprint:m.fp,at:timestamp()};save(g);}
  function rules(p){let raw=null;try{const file=unlinked(path.join(p.root,'AGENTS.md'));if(fs.existsSync(file)){if(fs.statSync(file).size>262144)throw fault('项目规则超限','rules_unavailable');raw=fs.readFileSync(file,'utf8');}}catch{throw fault('项目规则无法核验','rules_unavailable');}return {policy:policySnapshot(),projectRulesHash:digest(raw),configurationHash:digest(settingsEnv(p.configurationRoot||p.root))};}
@@ -146,13 +146,22 @@ export function createProjectManager({cwd=process.cwd(),workspaceProvider=worksp
  }
  function recover(){for(const g of goals.values()){
   if(g.readOnly)continue;
-  if(g.executionUnknown){pauseState(g,'execution_unknown');continue;}
   for(const ledger of [g.ledger,g.preparation]){if(!ledger)continue;for(const r of ledger.reservations||[])if(r.status==='reserved'){ledger.reservedMs=Math.max(0,ledger.reservedMs-r.maxMs);ledger.activeMs+=r.maxMs;r.status='charged_after_restart';}}
+  const leaseState=leases.snapshot(),prefix='legacy:'+g.id;
+  const unsettled=Object.values(leaseState.parents).find(p=>(p.workId===g.executionLeaseWorkId||p.workId===prefix||p.workId.startsWith(prefix+':'))&&(!['completed','stopped'].includes(p.status)||leaseState.writer?.parentId===p.workId));
+  const requested=g.requestedStop||(g.status==='stopping'?'stop':g.status==='pausing'?'pause':null);
+  if(requested)g.requestedStop=requested;
+  if(g.executionUnknown||unsettled||(g.executionLeaseWorkId&&!leaseState.parents[g.executionLeaseWorkId])){
+   if(unsettled)g.executionLeaseWorkId=unsettled.workId;
+   g.executionUnknown=true;
+   leases.restoreUnknown({workId:g.executionLeaseWorkId||prefix,workspaceRoot:g.workspace?.root||cwd});
+   pauseState(g,'execution_unknown');continue;
+  }
+  if(requested==='stop'){g.status='stopped';g.reason='user_stopped';g.needsUser=false;g.requestedStop=null;g.pendingReason=null;save(g);continue;}
+  if(requested==='pause'){g.requestedStop=null;pauseState(g,'user_paused',false);continue;}
   if(g.status==='planning'){pauseState(g,'planning_interrupted');continue;}
-  if(!['running','queued','recovering','pausing'].includes(g.status)){save(g);continue;}
+  if(!['running','queued','recovering','pausing','stopping'].includes(g.status)){save(g);continue;}
   try{
-   if(g.requestedStop==='stop'){g.status='stopped';g.reason='user_stopped';g.requestedStop=null;save(g);continue;}
-   if(g.requestedStop==='pause'){g.requestedStop=null;pauseState(g,'user_paused',false);continue;}
    authorized(project(g.projectId),g);
    if((g.processes||[]).some(p=>!p.closed&&(!Number.isInteger(p.pid)||processAlive(p.pid))))throw fault('无法确认旧执行进程已经退出','process_unverified');
    if(g.checkpointHash&&safeCheckpoint(g)!==g.checkpointHash&&!Object.values(g.stageStates).some(s=>s.status==='running'))throw fault('重启后工作区与检查点不一致','workspace_changed');
@@ -187,7 +196,7 @@ export function createProjectManager({cwd=process.cwd(),workspaceProvider=worksp
   approve(pid,id,input){const g=goal(pid,id),p=project(pid);usable(g);const m=memo(g,'approve',input);if(m.existing)return publicGoal(g);revision(g,input);if(!g.stages.length||running.has(id)||controllers.has(id)||g.status==='adopted'||g.status==='stopped')throw fault('没有可批准的完整阶段计划');stagePlan(copy(g),{stages:g.stages,preview:g.preview});g.policy=policySnapshot();g.approval={id:crypto.randomUUID(),revision:g.revision,hash:approvalHash(p,g),at:timestamp()};g.approvals.push(copy(g.approval));g.status='approved';g.reason=null;g.needsUser=false;remember(g,m);return publicGoal(g);},
   start(pid,id,input){const g=goal(pid,id),p=project(pid);usable(g);const m=memo(g,'start',input);if(m.existing)return publicGoal(g);authorized(p,g);if(g.status!=='approved')throw fault('目标须先批准且未执行');g.status='queued';g.reason=null;remember(g,m);queue();return publicGoal(g);},
   pause(pid,id,input){const g=goal(pid,id);usable(g);const m=memo(g,'pause',input);if(m.existing)return publicGoal(g);if(terminals.has(g.status))throw fault('目标已经结束');g.requestedStop='pause';g.status=controllers.has(id)?'pausing':'paused';g.reason='user_paused';g.needsUser=false;if(!controllers.has(id))g.requestedStop=null;try{remember(g,m);}finally{controllers.get(id)?.abort(fault('用户暂停','user_paused'));}return publicGoal(g);},
-  stop(pid,id,input){const g=goal(pid,id);if(g.executionUnknown)return publicGoal(g);usable(g);const m=memo(g,'stop',input);if(m.existing)return publicGoal(g);if(g.status==='adopted')throw fault('已采用目标不能停止');g.requestedStop=controllers.has(id)?'stop':null;g.status=controllers.has(id)?'stopping':'stopped';g.reason='user_stopped';g.needsUser=false;try{remember(g,m);}finally{controllers.get(id)?.abort(fault('用户停止','user_stopped'));}return publicGoal(g);},
+  stop(pid,id,input){const g=goal(pid,id);usable(g,{allowUnknown:true});const m=memo(g,'stop',input);if(m.existing){controllers.get(id)?.abort(fault('用户停止','user_stopped'));return publicGoal(g);}if(g.status==='adopted')throw fault('已采用目标不能停止');g.requestedStop=controllers.has(id)||g.executionUnknown?'stop':null;g.status=controllers.has(id)?'stopping':g.executionUnknown?'paused':'stopped';g.reason=g.executionUnknown?'execution_unknown':'user_stopped';g.needsUser=g.executionUnknown===true;try{remember(g,m);}finally{controllers.get(id)?.abort(fault('用户停止','user_stopped'));}return publicGoal(g);},
   resume(pid,id,input){const g=goal(pid,id);usable(g);const m=memo(g,'resume',input);if(m.existing)return publicGoal(g);authorized(project(pid),g);if(g.status!=='paused'||controllers.has(id)||running.has(id))throw fault('当前目标不能继续');if(['auth','balance','scope_violation','final_verification_failed','stage_verification_failed','process_unverified','interrupted_stage'].includes(g.reason))throw fault('先核查失败、反馈修改或重新批准，不直接重跑','review_required');if(g.ledger.callsUsed>=g.budget.maxCalls||remaining(g)<=0)throw fault('需要先追加预算','budget_exhausted');if((g.processes||[]).some(p=>!p.closed&&(!Number.isInteger(p.pid)||processAlive(p.pid))))throw fault('旧执行进程仍未确认退出','process_unverified');const interrupted=g.stages.find(s=>g.stageStates[s.id]?.status==='running');if(interrupted){const prior=g.stageStates[interrupted.id];if(prior.runId||safeCheckpoint(g)!==g.checkpointHash){g.recoveryPending=interrupted.id;prior.status='interrupted';}else prior.status='pending';}else if(g.checkpointHash&&safeCheckpoint(g)!==g.checkpointHash)throw fault('工作区已变化，先反馈核查','workspace_changed');g.status='queued';g.reason=null;g.needsUser=false;remember(g,m);queue();return publicGoal(g);},
   extend(pid,id,input){const g=goal(pid,id);usable(g);const m=memo(g,'extend',input);if(m.existing)return publicGoal(g);revision(g,input);if(running.has(id)||controllers.has(id)||!g.approval)throw fault('请暂停并确认原批准后追加预算');authorized(project(pid),g);const budget=limits({maxCalls:input.maxCalls??g.budget.maxCalls,maxActiveMs:input.maxActiveMs??g.budget.maxActiveMs});if(budget.maxCalls<g.budget.maxCalls||budget.maxActiveMs<g.budget.maxActiveMs||JSON.stringify(budget)===JSON.stringify(g.budget))throw fault('续批须增加累计预算，不重置用量');g.extensions.push({at:timestamp(),before:copy(g.budget),after:budget,requestId:input.requestId});g.budget=budget;g.approval={...g.approval,id:crypto.randomUUID(),hash:approvalHash(project(pid),g),at:timestamp()};g.approvals.push(copy(g.approval));remember(g,m);return publicGoal(g);},
   delivery(pid,id){const g=goal(pid,id);usable(g);if(!g.delivery)throw fault('尚无独立验收通过的交付');const d=changedWorkspace(g);return {goal:publicGoal(g),...d};},

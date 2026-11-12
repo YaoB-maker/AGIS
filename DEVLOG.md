@@ -103,3 +103,12 @@
 - Node/Python严格问题代次绑定，旧答拒绝，gap恢复先核原admission。主审发现低代次乱序、gap跨回合风险，均先RED再修；独立审查长输出及旧记录边界也已修复复核。
 - 完整632通过，0失败/取消/跳过，54.2秒；Python协议11项、Node原生13项。证据docs/reviews/2026-11-12-result-return-validation.md。
 - 未接真实模型；初始重启快照admission筛选留T-110即刻处理，不称整体真实接通。
+
+## 2026-11-12 — T-110 原生恢复与目录/回执绑定
+
+- 新增首次恢复前JSON元数据备份；损坏记录和旧run/goal元数据保留原字节，业务输出、模型配置与凭据不纳入，失败可重试且完成备份不覆盖后续活动文件。
+- 重启恢复冻结并核对原session、admission、cwd、Gateway实例、authority epoch和execution generation；inspect只读，stop_existing只取消原admission，不创建替代会话或提交新prompt。
+- unknown父租约只在无children与writer且主机取得权威terminal证据后对账；持久化失败仍传播abort，stopping/pausing及未结清阶段租约保守保持unknown，不自动重放。
+- 初始快照问题只从当前admission恢复，旧代次/其他admission/缺代次证据不能获得回应授权；损坏工作记录保留并只读展示，公开model标签脱敏。
+- 定向恢复/协议测试91/91通过；最终npm test 664通过，0失败/取消/跳过，63.085秒。证据docs/reviews/2026-11-12-native-recovery-validation.md。
+- 未调用真实模型、未修改或启用Hermes配置、未执行Windows重启；真实Gateway与已有会话工具加载仍留T-114/T-115。下一T-111。

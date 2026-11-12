@@ -28,7 +28,7 @@ export function openDispatchStore(cwd,{saveState=saveRecord,namespace='dispatch'
   }
   const release=()=>{if(readRecord(lock,null)?.owner===owner)fs.unlinkSync(lock);};
   try{
-    const state=readRecord(file,structuredClone(initialState));
+    const state=readRecord(file,structuredClone(initialState),{maxBytes:Infinity});
     const valid=validateState?validateState(state):state?.schemaVersion===1&&state.batches&&!Array.isArray(state.batches)&&state.ledgers&&!Array.isArray(state.ledgers);
     if(!valid)throw new Error('Host state is corrupt; original preserved');
     return {state,save:value=>saveState(file,value),close:release};

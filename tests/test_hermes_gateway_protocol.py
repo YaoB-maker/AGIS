@@ -115,10 +115,10 @@ class PromptGenerationTests(unittest.TestCase):
         handler = next(node for node in ast.walk(self.tree)
                        if isinstance(node, ast.FunctionDef) and node.name == "process_event")
         if receipt is None:
-            receipt = {"status": "started", "execution_generation": 3, "admission_id": "original-admission"}
+            receipt = {"status": "started", "execution_generation": 3, "admission_id": "original-admission", "ref": {"session_id": "fixture"}}
         events, calls = [], []
         replay = {"needed": False}
-        scope = {"sid": "fixture", "admission": "original-admission", "pending": self.prompts, "replay": replay,
+        scope = {"sid": "fixture", "admission": "original-admission", "pending": self.prompts, "replay": replay, "request": {}, "binding": None, "state": None,
                  "emit": lambda event_type, **values: events.append({"type": event_type, **values})}
         exec(compile(ast.Module(body=[handler, refresh], type_ignores=[]), "gateway-replay", "exec"), scope)
         class Client:
@@ -174,7 +174,8 @@ class PromptGenerationTests(unittest.TestCase):
         for receipt in ({"status": "terminal", "execution_generation": 3},
                         {"status": "unknown", "execution_generation": 4},
                         {"status": "started"}, {"status": "started", "execution_generation": "4"},
-                        {"status": "started", "execution_generation": 4, "admission_id": "other-admission"}):
+                        {"status": "started", "execution_generation": 4, "admission_id": "other-admission"},
+                        {"status": "started", "execution_generation": 4, "admission_id": "original-admission", "ref": {"session_id": "other"}}):
             with self.subTest(receipt=receipt):
                 scope, events, calls, replay, client = self.replay_fixture(snapshot, receipt)
                 restored = asyncio.run(scope["refresh_prompt_snapshot"](client, "fixture", "original-admission", self.prompts, scope["process_event"], scope["emit"]))
