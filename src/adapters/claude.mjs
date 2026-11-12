@@ -35,7 +35,9 @@ export function resolveClaudeBin() {
  */
 export async function runClaude({ prompt, cwd = process.cwd(), timeoutMs = 180_000, signal,
   permissionMode = process.env.AGIS_PERMISSION_MODE || "bypassPermissions", bin = resolveClaudeBin() }) {
-  const res = await runManaged(bin, ["-p", "--output-format", "json", "--permission-mode", permissionMode], {
+  const args=["-p", "--output-format", "json"];
+  if(permissionMode!==null)args.push("--permission-mode",permissionMode);
+  const res = await runManaged(bin, args, {
     cwd, timeoutMs, signal, input: prompt, windowsHide: true,
     env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" }, stdio: ["pipe", "pipe", "pipe"],
   });

@@ -124,7 +124,8 @@ test('timeout reports stopping until cleanup, then fails rather than becoming us
 });
 test('default runner exception without an exit receipt remains unknown and blocks another call',async t=>{
   const f=fixture(t);let calls=0;
-  const s=createDispatchService({cwd:f.cwd,adapters:[{id:'writer',roleCapabilities:['execute'],run:async()=>{calls++;throw Error('lost worker handle');}}]});
+  f.context.authorization.verificationPolicy='session';
+  const s=createDispatchService({cwd:f.cwd,adapters:[{id:'writer',roleCapabilities:['execute'],nativeDispatch:{supported:true},run:async()=>{calls++;throw Error('lost worker handle');}}]});
   t.after(()=>s.close());
   const r=s.submit(f.input,f.context);
   assert.equal((await done(s,f.context,r.batchId)).status,'execution_unknown');

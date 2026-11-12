@@ -89,6 +89,6 @@ export function prepareDispatch(input,context,{adapters=ADAPTERS}={}){
 export function dispatchCapabilities({adapters=ADAPTERS,inspect=localAdapterHealth}={}){
   return {protocolVersion:1,maxTasks:4,selection:'explicit_authorized_adapter',adapters:adapters.filter(a=>a.roleCapabilities?.some(role=>['execute','verify'].includes(role))).map(a=>{
     let health;try{health=inspect(a);}catch{health=null;}
-    return {id:a.id,roles:[...a.roleCapabilities],strengths:[...(a.strengths||[])],installation:{status:health?.installation?.status||'unknown'},connection:{status:'untested'},actualCall:{status:'untested'},identityVerified:false,modelId:null,accountId:null};
+    return {id:a.id,roles:[...a.roleCapabilities],strengths:[...(a.strengths||[])],nativeDispatch:a.nativeDispatch?structuredClone(a.nativeDispatch):{supported:false},installation:{status:health?.installation?.status||'unknown'},connection:{status:'untested'},actualCall:{status:'untested'},identityVerified:false,modelId:null,accountId:null};
   })};
 }

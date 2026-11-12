@@ -64,6 +64,7 @@ function configurationFor(id, cwd) {
 export const ADAPTERS = [
   {
     id: "claude",
+    nativeDispatch: {supported:true,mode:'new_native_call',resume:false,cancellation:'managed_process_tree',identity:'unknown'},
     name: "Claude Code",
     quota: "subscription",
     roleCapabilities: ["execute", "verify"],
@@ -75,6 +76,7 @@ export const ADAPTERS = [
   },
   {
     id: "codex",
+    nativeDispatch: {supported:true,mode:'new_native_call',resume:false,cancellation:'managed_process_tree',identity:'unknown'},
     name: "Codex",
     // runCodex does not override model/provider/endpoint; native billing is unknown.
     quota: "unknown",

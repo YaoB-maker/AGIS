@@ -111,7 +111,8 @@ async function runProcess(command, args, { input, signal, timeoutMs, ...options 
   const safeStderr = redactDiagnostics(stderr);
   const error = [end.cancelled ? '已取消' : end.timedOut ? `超时（${timeoutMs}ms）` : '', end.stopError,
     end.error, inputError, end.code !== 0 ? `退出码 ${end.code}：${safeStderr.trim().slice(0, 500)}` : ''].filter(Boolean).join('；') || null;
-  return { ok: !error, text: stdout.trim(), raw: { exitCode: end.code, exitSignal: end.signal, stderr: safeStderr },
+  return { ok: !error, text: stdout.trim(), raw: { exitCode: end.code, exitSignal: end.signal, stderr: safeStderr,
+      pid:child.pid||null,processExited:Boolean(child.pid),treeExitConfirmed:Boolean(child.pid)&&(end.cancelled||end.timedOut)&&!end.stopError },
     cancelled: end.cancelled, timedOut: end.timedOut, interrupted: Boolean(end.stopError),
     durationMs: Date.now() - started, error: error ? redactDiagnostics(error) : null };
 }

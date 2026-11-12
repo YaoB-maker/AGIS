@@ -56,16 +56,16 @@
   结果: PASS
   证据: docs/reviews/2026-11-12-request-trust-validation.md
 
-- [/] T-106 复用已有Codex/Claude原生适配器
+- [x] T-106 复用已有Codex/Claude原生适配器
   类型: 开发
   依赖: T-104
   文件: src/adapters/, src/process.mjs, tests/
   验收: HD-05/09；已有原生配置不变，取消能力与身份可信度如实呈现
   验证: 假CLI、真实本地子进程取消、身份缺失writer=0，不调模型
-  结果: 未执行
-  证据: 待生成
+  结果: PASS
+  证据: docs/reviews/2026-11-12-native-dispatch-validation.md
 
-- [ ] T-107 贯通父子调度、停止与累计预算
+- [/] T-107 贯通父子调度、停止与累计预算
   类型: 开发
   依赖: T-104, T-106
   文件: src/jobs.mjs, src/execution-leases.mjs, src/dispatch.mjs, src/agent-budget.mjs, src/model-relay.mjs, src/model-routing.mjs, src/pipeline.mjs, tests/

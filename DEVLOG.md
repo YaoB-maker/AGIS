@@ -74,3 +74,10 @@
 - dispatch API独立tool credential解析主机context；默认未启用503。公开原生事件白名单脱敏，私有审批值与公开显示分离。
 - 独立审查提出重启旧token问题，Node/浏览器各RED→GREEN；仅明确unauthorized_write可重试一次，其他错误不重放。
 - 完整回归570/570，55.3秒，包括C#桌面构建。无真实模型或Hermes安装/配置变更。按阶段授权提交推送后继续T-106。
+
+## 2026-11-12 — T-106完成
+
+- 统一已有原生调用，严格身份绑定本次invocationId，未知身份提前阻断；session模式仅明确冻结后允许，不冒称验收通过。
+- 新Claude路径不加bypassPermissions；Codex模型/provider配置不改；主机UUID与真实CLI session/pid区分。普通parent退出不证明整树退出。
+- 独立审查resolver取消缺陷先RED再修复；另修不可变任务快照及退出证据语义。
+- 定向50通过，完整579/579，55.6秒；无真实模型/配置修改。按阶段规则推送后继续T-107。

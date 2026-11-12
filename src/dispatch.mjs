@@ -6,6 +6,7 @@ import {openDispatchStore} from './dispatch-store.mjs';
 import {ADAPTERS} from './adapters/registry.mjs';
 import {executeAll} from './orchestrator.mjs';
 import {redactDiagnostics} from './diagnostics.mjs';
+import {runNativeDispatch} from './adapters/native-dispatch.mjs';
 
 const terminal=new Set(['succeeded','failed','cancelled','execution_unknown']);
 const copy=value=>structuredClone(value);
@@ -18,17 +19,19 @@ function clean(value,depth=0){
   if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).slice(0,100).map(([key,v])=>[redactDiagnostics(key),clean(v,depth+1)]));
   return ['boolean','number'].includes(typeof value)||value===null?value:null;
 }
-async function executeNative({task,signal,adapters}){
+async function executeNative({task,contract,signal,adapters,resolveIdentity}){
   const selected=adapters.find(a=>a.id===task.adapterId);
   if(!selected)throw dispatchError('invalid_adapter','Adapter is unavailable');
-  const run=async options=>{
-    try{return await selected.run(options);}
-    catch(error){return {ok:false,interrupted:true,error:redactDiagnostics(error.message),text:''};}
+  let invocation;
+  const run=async()=>{
+    const response=await runNativeDispatch({task,authorization:contract.authorization,resolveIdentity,adapters,signal});
+    invocation=response.invocation;
+    return response;
   };
   const result=await executeAll({tasks:[copy(task)],adapter:task.adapterId,concurrency:1,signal,adapterRunners:{[task.adapterId]:run}});
-  return result.get(task.id).result;
+  return {...result.get(task.id).result,invocation};
 }
-export function createDispatchService({cwd,adapters=ADAPTERS,executeTask=executeNative,saveState,now=Date.now}={}){
+export function createDispatchService({cwd,adapters=ADAPTERS,executeTask=executeNative,resolveIdentity,saveState,now=Date.now}={}){
   if(typeof cwd!=='string')throw dispatchError('invalid_context','Dispatch host directory is required');
   const store=openDispatchStore(cwd,{saveState});
   let state=copy(store.state),closed=false,fault=null,scheduled=false,active=null;
@@ -116,7 +119,7 @@ export function createDispatchService({cwd,adapters=ADAPTERS,executeTask=execute
           catch{/* Persistence failure retains the service gate. Cancellation must still reach the runner. */}
           taskControl.abort(new Error('task_budget_exhausted'));
         },task.budgetMs);
-        result=await executeTask({task:copy(task),contract:copy(batch.contract),signal:combined,adapters});
+        result=await executeTask({task:copy(task),contract:copy(batch.contract),signal:combined,adapters,resolveIdentity});
         if(!result||typeof result!=='object')throw Error('Executor returned no structured result');
       }catch(error){
         // Once a call may have started, absence of an exit receipt is not proof it stopped.
