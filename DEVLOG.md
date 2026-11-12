@@ -1,5 +1,12 @@
 # AGIS 开发日志
 
+## 2026-11-13 — T-115部分验收：WebView2与断线恢复
+
+- 独立host运行开发分支，身份workspace/workbenchRoot与host一致；WebView2 smoke通过窗口可见、标题、无Node require、上传/布局入口、托盘隐藏恢复，版本157.0.4341.46。
+- 同host停服不可达后恢复，workspace与运行数保持0、运行列表一致，无重复派发；恢复/停止/采用冲突定向测试54/54通过。
+- 5次mock连续任务仅作生命周期证据，均退出0且运行目录独立；真实小任务、目录选择器实际交互、真实停止/采用冲突和Windows重启仍未执行，T-115保持OPEN。
+- 服务停止，陈旧锁在PID确认退出后删除，connection.json不存在，cleanup-proof封存。首次错误cwd smoke和断线前无效快照保留为限制。
+
 ## 2026-11-13 — HC-11 r2真实pass回执与T-114关闭
 
 - r1在Codex完成测试后因系统Temp权限绕路与clone未fetch的空转耗尽300秒预算，Claude未启动。保留r1失败账本，不重派。

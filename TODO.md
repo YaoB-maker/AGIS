@@ -147,6 +147,7 @@
   文件: desktop/, docs/reviews/, .agis/本轮环境证据
   验收: FR-14及完整v0.2环境退出条件，未执行项保留限制
   验证: 5次真实小任务、目录选择、断线、Windows重启、停止与采用冲突
-  结果: 未执行
-  证据: 待生成
-  阻塞: 依赖真实闭环，且OS重启窗口需单独约定；不自动重启电脑
+  结果: 部分完成（WebView2桌面smoke、断线恢复及恢复/停止/采用冲突定向测试54/54通过；真实连续任务和Windows重启未执行）
+  证据: docs/handoffs/2026-11-13-t115-partial.md, .agis/t115-20261113/smoke-validated/report.json, .agis/t115-20261113/evidence/recovery.json, .agis/t115-20261113/cleanup-proof.json
+  进展: 独立host窗口可见、上传/布局入口和托盘隐藏恢复通过；停服不可达后同host恢复，workspace与运行数不变；5次mock仅作生命周期证据
+  阻塞: 5次真实小任务、目录选择器实际交互、真实停止/采用冲突未执行；Windows重启窗口待用户约定；不自动重启电脑
