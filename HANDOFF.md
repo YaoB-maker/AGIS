@@ -1,13 +1,9 @@
 # AGIS 最新交接
 
-更新：2026-11-12（Asia/Shanghai）。当前开发分支：`codex/hermes-dispatch`。
+更新：2026-11-12。分支codex/hermes-dispatch。最新：[r4真实测试交接](docs/handoffs/2026-11-12-hc11-r4.md)。
 
-接续按顺序读 [项目规则](AGENTS.md)、[项目状态](PROJECT_STATE.md)、[唯一任务清单](TODO.md)、[本次交接快照](docs/handoffs/2026-11-12-codex-cwd-fix.md)。历史开发事实见 [DEVLOG](DEVLOG.md)。本入口不维护第二套任务状态。
+路径大小写修复已在真实回合生效，命令能够启动；本轮因PowerShell受限语言模式拒绝.NET写法而失败，Claude未启动、hello.txt不存在，HC-11仍OPEN。独立目录的无模型标准Set-Content写入已核对精确12字节；不是对原失败任务补认通过。
 
-最新进展：已定位 AGIS 下写执行 cwd 导致本机 Codex 原生受限沙箱拒绝启动的问题，新执行契约使用文件系统真实大小写。Windows 回归 RED→GREEN；定向 55/55、完整 725/725 通过；修正后实际 CLI 三种无模型策略请求全部通过。身份比较、权限、profile 和旧失败记录保持。
+下一步：明确兼容写法后，在新授权下完成真实执行与独立验收。本轮预算封存，没有自动重试。四处工作副本修改及两个恢复补丁仍见[修复交接](docs/handoffs/2026-11-12-codex-cwd-fix.md)。
 
-HC-11 仍 OPEN：本轮没有再调用真实模型，Claude 独立验收尚未运行。下一步须明确新的真实调用预算后完成 Hermes→Codex→Claude 原会话闭环。T-115 尚未完成。
-
-代码基线 `23905caa33337c4c4a5971c9679cfe146a6d9f3d`。当前四处源/测试修改用两个补丁完整保存，见快照恢复说明；本机已应用，不要重复。不要从旧聊天目录的旧 TODO 重做任务。
-
-GitHub 稳定入口：[当前分支交接](https://github.com/YaoB-maker/AGIS/blob/codex/hermes-dispatch/HANDOFF.md)。
+接续顺序：[规则](AGENTS.md)、[状态](PROJECT_STATE.md)、[唯一任务清单](TODO.md)、[日志](DEVLOG.md)。

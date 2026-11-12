@@ -1,6 +1,6 @@
 # AGIS 项目状态卡
 
-- 当前阶段：T-114原生执行cwd大小写缺陷已定位并局部修复；无模型三策略复现、修正后验证和725项回归通过。未新增真实Agent调用，HC-11仍OPEN。
+- 当前阶段：r4真实复测未通过；规范cwd已生效且命令能够启动，当前阻塞为PowerShell受限语言模式拒绝.NET方法。Claude未启动，HC-11仍OPEN。
 - 用户来源：2026-11-12明确Hermes分配任务、AGIS连接已有Agent并派发回传，要求重规划实施计划和任务清单。
 - 项目根目录：当前 AGIS 仓库。
 - 代码基线：23905caa33337c4c4a5971c9679cfe146a6d9f3d；当前四处源/测试修改以两个 docs/handoffs/ 补丁保存，恢复说明见最新交接快照。
@@ -8,16 +8,16 @@
 - 规则：AGENTS.md；SHA256 BB77ABF4D69C6AAF112E273C7A1FA9BFA6B834D148373E0AC545AA31CFEEC0EA；本次新增用户授权的 GitHub 交接检查点规则，旧运行快照不追改。
 - 需求基线：[架构修订v0.2](docs/superpowers/specs/2026-11-12-hermes-dispatch-design.md)优先；[原需求](docs/AGIS-开发需求文档-2026-11-11.md)未调整FR保留；[复审报告](docs/reviews/AGIS-项目复审与开发建议-2026-11-11.md)。
 - 实施计划：[Hermes主控/AGIS分发](docs/superpowers/plans/2026-11-12-hermes-dispatch.md)；旧可靠交付顺序已替代。
-- 当前任务：T-114局部执行路径修复离线完成，等待新的明确真实调用预算后复测原会话两Agent闭环；原r3失败及旧账本保持。
+- 当前任务：T-114 r4已执行并封存为失败；路径修复真实生效，待使用兼容cmdlet完成新的真实两Agent闭环，不能复用r4额度。
 - 技术栈：Node.js ESM、Python Hermes bridge、WebView2；不增加运行时依赖。
 - 如何运行：node agis.mjs web --no-open；启动服务和真实模型验证不属于当前基线检查。
 - 如何测试：本轮Node v24.19.0完整725/725通过，0失败/取消/跳过，92.810秒；定向55/55通过。实际CLI三策略无模型请求经prepareDispatch取得修正cwd后均退出0；未重跑真实模型或桌面/OS。
-- 最近完成：固定实际binary、同一物理目录和命令，lowercase→canonical→lowercase三策略对照一致；仅新契约root改用native真实路径。独立代码审查无阻断，见docs/reviews/2026-11-12-codex-cwd-validation.md。
-- 下一步：取得新的明确调用授权后，以新工作完成Hermes→Codex执行→Claude独立验收→原会话汇总；旧授权/账本不复用，不迁移旧cwd或改原验收。
+- 最近完成：r4真实执行与原会话失败回传已记录；独立无模型Set-Content精确12字节写入验证通过。见docs/handoffs/2026-11-12-hc11-r4.md。
+- 下一步：将已验证兼容的标准cmdlet写法交给下一轮执行器；须明确新工作和调用授权后真实重测，不扩大权限或重置r4账本。
 - 待核验：路径修复后的真实原生模型工具执行、Claude独立验收和HC-11；成果采用、WebView2和OS恢复仍未完成。
 - 历史授权记录：用户要求先推送计划再开始工作；用户授权每阶段测试复核通过后自动提交推送、汇报并连续开发。用户回复“可以”，在当前上下文中确认真实执行Agent使用`codex`；本轮按2次Agent调用上限、最小临时工作区、`claude`独立验收和明确写入范围执行。
 - 历史插件授权：用户明确同意把已审查插件安装到现有Hermes profile。该授权只覆盖插件文件、启用项和插件刷新，不覆盖付费模型调用。
-- 本轮新增授权：本聊天用户明确批准r3：Codex执行1次、Claude验收1次，各最多180000ms，仅hello.txt；已按一次派发执行，Codex失败、Claude依赖阻断。该授权不被扩展为再次调用、修改原生配置或提升权限。
+- 本轮新增授权：用户明确回复“是”批准r4 Codex1次、Claude1次，各180秒，仅hello.txt；实际Codex1、Claude依赖阻断未启动，未重复派发。授权已执行封存。
 - 交接入口：[HANDOFF.md](HANDOFF.md)；用户已授权每次阶段交接提交推送当前开发分支；本次上传结果以实际远端核对为准。
 - 最后更新：2026-11-12，Codex。
 
