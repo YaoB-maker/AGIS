@@ -216,3 +216,9 @@
 ## 2026-11-12 — 下一阶段实施计划
 
 根据 r4 回执、验收设计及原生派发代码编写[实施计划](docs/superpowers/plans/2026-11-12-hc11-next-steps.md)，明确用户可见结果、离线验证、真实验收证据和 T-115 顺序。T-114 / HC-11 保持 OPEN。本阶段仅更新计划与交接，未调用真实 Agent 或启动服务。
+
+## 2026-11-12 — 计划实施、r5与verdict保留修复
+
+Windows Codex执行说明经RED/GREEN验证，57/57及726/726通过。用户要求按计划开始，单次派发Codex1次、Claude1次，各180秒，仅hello.txt。文件精确12字节，验收期无变化，Claude原始响应pass；AGIS因makeResult归一化丢弃verdict/reason记录failed，Hermes同一发起会话回传失败。
+
+保留旧批次，新增默认入口5项回归复现后修复executeAll，只给成功verify任务保留合法结论和字符串reason。相关93/93、完整731/731通过，原始响应无模型回放通过，独立审查无阻断。服务停止，账本封存，未追加真实调用。源/测试改动以两份新增恢复补丁发布，交接见[本轮快照](docs/handoffs/2026-11-12-hc11-r5.md)。

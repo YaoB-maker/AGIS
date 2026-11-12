@@ -1,9 +1,9 @@
-# AGIS 最新交接
+# AGIS最新交接
 
 2026-11-12 · 开发分支 `codex/hermes-dispatch`
 
-先读[下一阶段实施计划](docs/superpowers/plans/2026-11-12-hc11-next-steps.md)，其中列出用户将看到的效果、Windows 执行说明改在哪里、HC-11 通过所需的四项证据和 T-115 的验证顺序。[本阶段交接](docs/handoffs/2026-11-12-hc11-plan.md)
+[本阶段实施与r5真实验证](docs/handoffs/2026-11-12-hc11-r5.md)已记录Windows执行说明、真实两Agent结果和验收结论归一化修复。Codex写入成功，Claude实际返回pass，AGIS因字段丢失记录failed。修复后731/731离线测试及原始响应离线回放通过；HC-11继续OPEN。
 
-当前 T-114 / HC-11 仍待通过。r4 已验证规范目录和原会话失败回传；Codex 写入失败，Claude 未启动，文件未生成。独立目录里标准 cmdlet 写出了预期的 12 字节。r4 账本已封存，下一步先做离线提示词改进，真实重测使用新的授权。[r4 记录](docs/handoffs/2026-11-12-hc11-r4.md)
+r5实际消耗Codex1次、Claude1次，账本已封存，临时服务已停止。下一步需要新工作与预算，验证修复后的AGIS pass及发起会话成功汇总。用户尚未安排Windows重启。
 
-本机四处未提交修改及两份补丁见[修复交接](docs/handoffs/2026-11-12-codex-cwd-fix.md)。接续入口为[规则](AGENTS.md)、[状态](PROJECT_STATE.md)、[任务清单](TODO.md)和[日志](DEVLOG.md)。
+本机8处源码与测试修改通过四份补丁恢复，详见[交接快照](docs/handoffs/2026-11-12-hc11-r5.md)。先读[规则](AGENTS.md)、[状态](PROJECT_STATE.md)、[任务清单](TODO.md)和[下一阶段计划](docs/superpowers/plans/2026-11-12-hc11-next-steps.md)。

@@ -1,23 +1,23 @@
 # AGIS 项目状态卡
 
-- 当前阶段：r4真实复测未通过；规范cwd已生效且命令能够启动，当前阻塞为PowerShell受限语言模式拒绝.NET方法。Claude未启动，HC-11仍OPEN。
+- 当前阶段：r5真实两Agent已执行；文件正确，Claude返回pass，但AGIS归一化丢失结论导致批次failed。该缺陷已离线修复，HC-11仍OPEN。
 - 用户来源：2026-11-12明确Hermes分配任务、AGIS连接已有Agent并派发回传，要求重规划实施计划和任务清单。
 - 项目根目录：当前 AGIS 仓库。
-- 代码基线：23905caa33337c4c4a5971c9679cfe146a6d9f3d；当前四处源/测试修改以两个 docs/handoffs/ 补丁保存，恢复说明见最新交接快照。
+- 代码基线：7127c3c及四份已应用恢复补丁；八处源/测试工作副本修改见最新交接快照。
 - 开发工作区：C:/Users/Windows/.codex/worktrees/agis-hermes-dispatch/AGIS（Codex管理）；开发分支codex/hermes-dispatch；原快照分支保留。
 - 规则：AGENTS.md；SHA256 BB77ABF4D69C6AAF112E273C7A1FA9BFA6B834D148373E0AC545AA31CFEEC0EA；本次新增用户授权的 GitHub 交接检查点规则，旧运行快照不追改。
 - 需求基线：[架构修订v0.2](docs/superpowers/specs/2026-11-12-hermes-dispatch-design.md)优先；[原需求](docs/AGIS-开发需求文档-2026-11-11.md)未调整FR保留；[复审报告](docs/reviews/AGIS-项目复审与开发建议-2026-11-11.md)。
 - 实施计划：[下一阶段实施计划](docs/superpowers/plans/2026-11-12-hc11-next-steps.md)覆盖 T-114、T-115 的衔接及改进优先级；[整体计划](docs/superpowers/plans/2026-11-12-hermes-dispatch.md)保留原验收范围。
-- 当前任务：T-114 r4已执行并封存为失败；路径修复真实生效，待使用兼容cmdlet完成新的真实两Agent闭环，不能复用r4额度。
+- 当前任务：T-114 r5已封存failed；Windows写入说明和verdict保留修复完成离线验证，待新预算取得真实AGIS pass及原会话成功汇总。
 - 技术栈：Node.js ESM、Python Hermes bridge、WebView2；不增加运行时依赖。
 - 如何运行：node agis.mjs web --no-open；启动服务和真实模型验证不属于当前基线检查。
-- 如何测试：本轮Node v24.19.0完整725/725通过，0失败/取消/跳过，92.810秒；定向55/55通过。实际CLI三策略无模型请求经prepareDispatch取得修正cwd后均退出0；未重跑真实模型或桌面/OS。
-- 最近完成：r4真实执行与原会话失败回传已记录；独立无模型Set-Content精确12字节写入验证通过。见docs/handoffs/2026-11-12-hc11-r4.md。
-- 下一步：先离线验证 Windows Codex 执行提示词能传入兼容写法、Claude 仍收到只读契约，再以新工作和预算进行真实闭环验收。
-- 待核验：真实 Codex 成功写入、Claude 独立验收和原 Hermes 会话汇总成功结果；成果采用、WebView2 和 OS 恢复仍待核验。
+- 如何测试：Node完整731/731通过，0失败/取消/跳过，80950.1153ms；相关93/93通过；实际Claude响应离线回放保留pass。真实r5仍failed。
+- 最近完成：Windows执行说明、r5真实执行及归一化修复；见[交接](docs/handoffs/2026-11-12-hc11-r5.md)。
+- 下一步：以新工作和预算进行修复后的真实闭环；建议Codex1次、Claude1次，各180秒，仅hello.txt。r5账本已封存。
+- 待核验：修复后的真实AGIS verificationStatus=pass及同一发起Hermes会话成功汇总；采用、WebView2和OS恢复仍待核验。
 - 历史授权记录：用户要求先推送计划再开始工作；用户授权每阶段测试复核通过后自动提交推送、汇报并连续开发。用户回复“可以”，在当前上下文中确认真实执行Agent使用`codex`；本轮按2次Agent调用上限、最小临时工作区、`claude`独立验收和明确写入范围执行。
 - 历史插件授权：用户明确同意把已审查插件安装到现有Hermes profile。该授权只覆盖插件文件、启用项和插件刷新，不覆盖付费模型调用。
-- 本轮新增授权：用户明确回复“是”批准r4 Codex1次、Claude1次，各180秒，仅hello.txt；实际Codex1、Claude依赖阻断未启动，未重复派发。授权已执行封存。
+- 本轮新增授权：用户要求“根据计划开始吧”，本轮按新Codex1次、Claude1次、各180秒、仅hello.txt执行，实际各1次；r5授权已封存。
 - 交接入口：[HANDOFF.md](HANDOFF.md)；用户已授权每次阶段交接提交推送当前开发分支；本次上传结果以实际远端核对为准。
 - 最后更新：2026-11-12，Codex。
 

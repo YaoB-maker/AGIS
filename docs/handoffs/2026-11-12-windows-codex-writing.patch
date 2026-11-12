@@ -1,0 +1,77 @@
+diff --git a/src/adapters/native-dispatch.mjs b/src/adapters/native-dispatch.mjs
+index 540e97e..c265019 100644
+--- a/src/adapters/native-dispatch.mjs
++++ b/src/adapters/native-dispatch.mjs
+@@ -47,7 +47,15 @@ export async function runNativeDispatch({task,authorization,resolveIdentity,adap
+   if(signal?.aborted)return {...reject('cancelled_before_start','Cancelled before native invocation'),cancelled:true};
+   invocation.startedAt=new Date().toISOString();
+   try{
+-    const prompt=role==='verify'?renderVerificationPrompt(task):renderTaskPrompt(task);
++    const windowsWritingGuidance = process.platform === 'win32' && task.adapterId === 'codex'
++      ? [
++        'Windows PowerShell 文件写入优先使用 Set-Content 等标准 cmdlet；受限语言模式可能拒绝 .NET 静态文件方法。',
++        '按本任务指定的路径和内容使用 -LiteralPath；按验收要求选择 -Encoding，需要无末尾换行时使用 -NoNewline。',
++        '仅含 ASCII 字符的内容可以使用 -Encoding ascii；包含中文等字符时按任务要求选择 UTF-8 编码并核对 BOM。',
++        '遇到权限拒绝时按原契约报告具体错误。',
++      ].join('\n')
++      : '';
++    const prompt=role==='verify'?renderVerificationPrompt(task):renderTaskPrompt(task,windowsWritingGuidance);
+     const options={prompt,cwd:task.cwd,timeoutMs:task.budgetMs,signal};
+     // New dispatch inherits the existing CLI's permission policy; legacy adapter defaults remain separate.
+     if(task.adapterId==='claude')options.permissionMode=null;
+diff --git a/tests/native-dispatch.test.mjs b/tests/native-dispatch.test.mjs
+index b609f63..1f4ce4f 100644
+--- a/tests/native-dispatch.test.mjs
++++ b/tests/native-dispatch.test.mjs
+@@ -2,6 +2,7 @@ import {test} from 'node:test';
+ import assert from 'node:assert/strict';
+ import {runNativeDispatch} from '../src/adapters/native-dispatch.mjs';
+ import {runManaged} from '../src/process.mjs';
++import {renderTaskPrompt,renderVerificationPrompt} from '../src/contract.mjs';
+ 
+ const task={id:'t1',adapterId:'codex',role:'execute',title:'fixture',goal:'Implement explicitly approved fixture only',cwd:process.cwd(),budgetMs:2000,allowedPaths:['src'],acceptance:['fixture check']};
+ const identity={adapterId:'codex',identityVerified:true,source:'host_bound_native',observationId:'native-observation',modelId:'host-model',providerId:'host-provider',accountId:'host-account'};
+@@ -78,3 +79,43 @@ test('cancel interrupts a stalled identity resolver before the native call start
+   resolve(null);await work;
+   assert.notEqual(outcome,'still waiting');assert.equal(outcome.reason,'cancelled_before_start');assert.equal(calls,0);
+ });
++
++test('Windows Codex execution receives file-writing guidance while other native prompts keep their contracts',async()=>{
++  const originalPlatform=Object.getOwnPropertyDescriptor(process,'platform');
++  const cases=[
++    {platform:'win32',adapterId:'codex',role:'execute',guidance:true},
++    {platform:'linux',adapterId:'codex',role:'execute',guidance:false},
++    {platform:'win32',adapterId:'claude',role:'execute',guidance:false},
++    {platform:'win32',adapterId:'codex',role:'verify',guidance:false},
++    {platform:'win32',adapterId:'claude',role:'verify',guidance:false},
++  ];
++  try{
++    for(const entry of cases){
++      Object.defineProperty(process,'platform',{...originalPlatform,value:entry.platform});
++      const input={...task,adapterId:entry.adapterId,role:entry.role,allowedPaths:['report.txt']};
++      let prompt;
++      await runNativeDispatch({
++        task:input,
++        authorization:{verificationPolicy:'session'},
++        adapters:[makeAdapter(entry.adapterId,async options=>{
++          prompt=options.prompt;
++          return {ok:true,text:'fixture'};
++        })],
++      });
++      if(entry.guidance){
++        assert.match(prompt,/Set-Content/);
++        assert.match(prompt,/-LiteralPath/);
++        assert.match(prompt,/-NoNewline/);
++        assert.match(prompt,/-Encoding/);
++        assert.match(prompt,/受限语言模式/);
++        assert.match(prompt,/权限拒绝/);
++        assert.doesNotMatch(prompt,/hello\.txt|AGIS_HC11_OK/);
++      }else{
++        const expected=entry.role==='verify'?renderVerificationPrompt(input):renderTaskPrompt(input);
++        assert.equal(prompt,expected);
++      }
++    }
++  }finally{
++    Object.defineProperty(process,'platform',originalPlatform);
++  }
++});

@@ -134,11 +134,11 @@
   文件: src/native-authorization-policy.mjs, src/native-dispatch-runtime.mjs, src/dispatch.mjs, src/dispatch-contract.mjs, tests/dispatch-contract.test.mjs, src/contract.mjs, src/call-chain.mjs, docs/reviews/, .agis/本轮真实闭环证据
   验收: HC-11；已有Hermes→已有执行Agent→独立验收Agent→原会话汇总
   验证: 经授权真实工具call/result、原生进程、成果和采用后核验
-  结果: 部分完成（r4路径修复真实生效；执行因PowerShell语言模式失败，Claude未启动；HC-11仍OPEN）
+  结果: 部分完成（r5写入成功且Claude实际返回pass；归一化丢失verdict导致批次failed，已离线修复；HC-11仍OPEN）
   证据: docs/reviews/2026-11-12-native-dispatch-host-validation.md, docs/reviews/2026-11-12-native-authorization-verification.md, docs/reviews/2026-11-12-hc11-continuation-validation.md, docs/reviews/2026-11-12-hc11-real-r3-validation.md, docs/reviews/2026-11-12-codex-cwd-validation.md
   进展: `agis-dispatch`已安装并启用；生产启动入口已创建dispatch service、host binding和逐次Gateway authority校验，admission连接文件按父工作生命周期签发/撤销。显式授权文件schema/fingerprint、任务前后manifest、只读验收提示词、verdict解析、验收改文件拒绝、最终成果漂移失效和调用链manifest已接线；定向72/72、最终完整回归723/723通过
-  下一步: [按计划先验证 Windows 执行说明，再进行新授权的真实闭环](docs/superpowers/plans/2026-11-12-hc11-next-steps.md)。
-  阻塞: r4执行器使用.NET文件方法被受限语言模式拒绝；标准cmdlet已独立无模型验证。尚需新授权后真实执行与Claude验收，不重置原预算。证据docs/handoffs/2026-11-12-hc11-r4.md
+  下一步: 以新预算验证修复后的AGIS pass和同一发起会话成功汇总；本轮实际Codex1次、Claude1次已封存。
+  阻塞: 归一化修复已通过默认入口回归和完整731/731；尚无修复后的真实闭环证据。旧r5保持failed，不重置预算。证据docs/handoffs/2026-11-12-hc11-r5.md
 
 - [!] T-115 桌面与操作系统恢复稳定性验收
   类型: 验收
