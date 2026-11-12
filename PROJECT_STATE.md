@@ -1,6 +1,6 @@
 # AGIS 项目状态卡
 
-- 当前阶段：T-113本地闭环、故障矩阵、容量/性能、迁移和最低Node版本验收完成；下一T-114真实Hermes会话闭环；未启用真实Hermes工具。
+- 当前阶段：T-113本地闭环完成；`agis-dispatch`已安装到现有默认Hermes profile并经新会话工具集加载验证；T-114真实契约连接、模型调用与HC-11仍未完成。
 - 用户来源：2026-11-12明确Hermes分配任务、AGIS连接已有Agent并派发回传，要求重规划实施计划和任务清单。
 - 项目根目录：当前 AGIS 仓库。
 - 基线提交：cba89e3c503c534aa7574b9a43311ba02242819d。
@@ -8,14 +8,15 @@
 - 规则：AGENTS.md；SHA256 37AD45603C473C9BC2F9B89967079F72C8CF9633B72CC8D7EC105FB0F761038A。
 - 需求基线：[架构修订v0.2](docs/superpowers/specs/2026-11-12-hermes-dispatch-design.md)优先；[原需求](docs/AGIS-开发需求文档-2026-11-11.md)未调整FR保留；[复审报告](docs/reviews/AGIS-项目复审与开发建议-2026-11-11.md)。
 - 实施计划：[Hermes主控/AGIS分发](docs/superpowers/plans/2026-11-12-hermes-dispatch.md)；旧可靠交付顺序已替代。
-- 当前任务：T-102至T-113已完成开发与本地验收；下一任务T-114，根目录TODO是唯一开发状态源，旧编号不用于新实现。
+- 当前任务：T-102至T-113已完成开发与本地验收；T-114处于环境安装已验证、生产binding未接线状态，根目录TODO是唯一开发状态源，旧编号不用于新实现。
 - 技术栈：Node.js ESM、Python Hermes bridge、WebView2；不增加运行时依赖。
 - 如何运行：node agis.mjs web --no-open；启动服务和真实模型验证不属于当前基线检查。
 - 如何测试：Node 20.19.5完整705/705通过、0失败/取消/跳过，111.553秒；Python协议11/11、15/15通过；T-113定向综合回归57/57通过，最终容量/状态定向40/40通过。
-- 最近完成：T-113完成100次合成故障、无模型HTTP容量性能、真实Chrome事件到下一帧、迁移失败与人工回退策略、Node最低版本和多轮独立代码复审。调用链只物化最近100批且全历史参与状态聚合；旧显式pass/adopted、缺失adoption、unknown/incomplete/未识别状态均不能误升为已采用。缓存命中前执行persistence/service关闭门禁。Node 20.19.5完整通过，20.3/20.4/20.11均未通过当前测试基线，因此engines收紧为>=20.19.5。
-- 下一步：T-114经明确工具启用方案、模型预算、执行/验收身份和测试目录授权后，在已有Hermes会话完成真实执行与独立验收Agent闭环。
-- 待核验：Hermes工具/MCP加载和回执方式，Agent原生身份/取消能力；真实工具启用、模型预算、目录及OS重启窗口另列。
+- 最近完成：T-113完成100次合成故障、无模型HTTP容量性能、真实Chrome事件到下一帧、迁移失败与人工回退策略、Node最低版本和多轮独立代码复审。调用链只物化最近100批且全历史参与状态聚合；旧显式pass/adopted、缺失adoption、unknown/incomplete/未识别状态均不能误升为已采用。缓存命中前执行persistence/service关闭门禁。Node 20.19.5完整通过，20.3/20.4/20.11均未通过当前测试基线，因此engines收紧为>=20.19.5。随后把已审查插件安装到现有Hermes profile并启用；插件管理器发现`agis-dispatch` enabled、5个工具已注册，Gateway刷新后新会话`enabled_toolsets`含`agis`。旧会话不保证热继承。
+- 下一步：T-114接线生产dispatch service/authority resolver和admission专用connection.json；再经明确模型预算、执行/验收身份和测试目录授权，在Hermes原会话完成真实执行与独立验收Agent闭环。
+- 待核验：真实`agis_*` tool call/result、生产authority resolver、connection.json生命周期、Agent原生身份/取消能力；真实模型预算、目录及OS重启窗口另列。
 - 最新授权：用户要求先推送计划再开始工作；计划已推送22339dd。用户新增授权：每阶段测试复核通过后自动提交推送、汇报并连续开发；不据此扩大真实模型预算或修改Hermes配置。
+- 本次新增授权：用户明确同意把已审查插件安装到现有Hermes profile。该授权只覆盖插件文件、启用项和插件刷新，不覆盖付费模型调用。
 - 最后更新：2026-11-12，Codex。
 
 ## 2026-11-12 — T-107完成

@@ -135,8 +135,9 @@
   验收: HC-11；已有Hermes→已有执行Agent→独立验收Agent→原会话汇总
   验证: 经授权真实工具call/result、原生进程、成果和采用后核验
   结果: 未执行
-  证据: 待生成
-  阻塞: 需确认原Hermes工具启用方案、真实模型预算、执行/验收身份和测试目录；本轮仅重规划
+  证据: docs/reviews/2026-11-12-agis-plugin-install-validation.md
+  进展: `agis-dispatch`已安装并启用到现有默认Hermes profile；插件管理器确认5个工具注册，Gateway刷新后新建会话包含`agis` toolset
+  阻塞: 生产dispatch service/authority resolver和admission专用connection.json尚未接线；真实模型预算、执行/验收身份和测试目录仍待明确。工具已加载不等于真实派发或HC-11已验收
 
 - [!] T-115 桌面与操作系统恢复稳定性验收
   类型: 验收

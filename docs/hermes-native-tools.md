@@ -1,6 +1,23 @@
 # Hermes 原生 AGIS 工具接入
 
-T-108，2026-11-12。当前交付为仓库中的插件、主机绑定工厂及本地协议实现，尚未安装或启用真实 Hermes 插件。生产默认返回 503；缺少真实 Gateway authority resolver 时不能签发绑定。离线通过不等于原会话真实集成已验收。
+T-108，2026-11-12。仓库包含原生插件、主机绑定工厂及本地协议实现。2026-11-12 已把 `agis-dispatch` 安装并启用到现有默认 Hermes profile；插件管理器确认注册 5 个工具，刷新 Gateway 后新建会话的 `enabled_toolsets` 包含 `agis`。当前尚未接入生产 dispatch service、真实 authority resolver 或 admission 专用 `connection.json`，因此真实工具调用仍会明确失败，不能把“工具已加载”表述为“AGIS 已完成真实派发验收”。
+
+## 用户怎样调用
+
+Hermes 会根据自然语言选择工具，用户不需要填写 session、admission、cwd、lease 或 tool token。安装刷新后应新开一个 Hermes 会话；旧会话不保证热继承新增工具。真实连接完成后，可以使用下面的请求：
+
+```text
+先调用 agis_capabilities，只列当前授权范围内的 Agent 和执行约束，不要派发。
+
+然后调用 agis_dispatch，把“在指定测试目录创建 hello.txt，内容为 AGIS_OK”派给 adapterId=codex。
+只允许修改 hello.txt，验收标准是文件实际存在、内容完全一致。
+拿到 batchId 后用 agis_wait 等待；wait 超时只继续读取或不等待，不能重新 dispatch。
+把执行结果、独立验收状态和证据返回给我；失败时不要自动换 Agent。
+```
+
+对应工具调用顺序是 `agis_capabilities → agis_dispatch → agis_wait/agis_status`；用户取消时调用 `agis_cancel`。模型不传身份或授权字段，主机从当前 Hermes 会话和已冻结 admission 绑定中补齐并校验。
+
+截至当前安装阶段，新会话已经能看到这些工具，但 `connection.json` 尚未签发，AGIS 生产启动入口也还没有接入 dispatch service 与 authority resolver。因此现在直接请求 `agis_capabilities` 会返回 `context_unbound`，正式启动入口的 `/api/native-tools` 仍返回 `dispatch_unavailable`。要完成真实调用，仍需 T-114 的主机绑定接线、真实模型预算、测试目录、执行与验收 Agent 身份和一次经授权的真实回合。
 
 ## 调用链
 

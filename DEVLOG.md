@@ -142,3 +142,11 @@
 - Node 20.3.0、20.4.0、20.11.0均未通过当时测试基线；`engines`收紧为`>=20.19.5`，该版本最终705/705通过，0失败/取消/跳过，111.553秒。Python协议11/11和15/15通过。
 - 迁移仅备份元数据，损坏记录失败关闭；本版不提供自动回退，回退须人工审查且冲突必须拒绝覆盖。多轮独立复审发现的旧状态误升、缺失/未知adoption、缓存门禁和未识别状态fail-open均已修复并形成回归，最终无剩余Critical/Important。
 - T-113证据docs/reviews/2026-11-12-local-acceptance-validation.md。未调用真实模型、未启用Hermes工具、未做WebView2或Windows重启；HC-11和完整环境退出条件仍归T-114/T-115。
+
+## 2026-11-12 — T-114 插件安装阶段
+
+- 用户明确授权安装后，将仓库 `tools/hermes-agis-plugin` 的 `__init__.py` 和 `plugin.yaml` 安装到现有默认 Hermes profile 的 `plugins/agis-dispatch`，并把 `agis-dispatch` 仅追加到 `plugins.enabled`；安装前 `config.yaml` 已备份。
+- 文件复制后逐个核对 SHA-256。Hermes 自带 Python 的插件管理器强制发现后返回 `agis-dispatch: enabled=true, tools=5, error=null`；`agis_capabilities`、`agis_dispatch`、`agis_status`、`agis_wait`、`agis_cancel` 均注册在独立 `agis` toolset。
+- 对本机已运行的 Gateway 执行 no-model `reload-plugins`，激活摘要把 5 个工具列为 next-session deferred；随后创建不带 prompt 的验证会话，其 `enabled_toolsets` 已包含 `agis`，证明新会话可继承工具定义。未把新验证会话冒充为原业务会话。
+- 当前没有签发真实 admission 对应的 `connection.json`，AGIS 正式启动入口也未创建 dispatch service/authority resolver；工具 handler 仍会失败关闭。没有提交 prompt、调用模型、执行 Agent 或声称 HC-11 通过。
+- 证据：docs/reviews/2026-11-12-agis-plugin-install-validation.md。下一步接生产 binding，之后需要用户针对模型预算、测试目录和执行/验收身份作真实闭环授权。
