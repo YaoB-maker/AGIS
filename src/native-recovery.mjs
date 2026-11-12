@@ -28,7 +28,7 @@ async function queryNativeExisting(mode,{cwd,job,run=runManaged,invocation=nativ
       ||typeof binding.value.profile!=='string'||!binding.value.profile
       ||canonical(binding.value.cwd)!==root
       ||job.nativeSession?.sessionId&&job.nativeSession.sessionId!==saved.session_id
-      ||job.nativeSession?.taskId&&job.nativeSession.taskId!==binding.value.session_key
+      ||job.nativeSession?.taskId&&job.nativeSession.taskId!==saved.session_id
       ||job.nativeSession?.sessionKey&&job.nativeSession.sessionKey!==binding.value.session_key
       ||job.nativeSession?.profile&&job.nativeSession.profile!==binding.value.profile
       ||job.nativeSession?.workspaceRoot&&canonical(job.nativeSession.workspaceRoot)!==root)return unknown('native_binding_unavailable');
@@ -41,7 +41,7 @@ async function queryNativeExisting(mode,{cwd,job,run=runManaged,invocation=nativ
     if(proof.status==='terminal'&&(typeof proof.outcome!=='string'||!proof.outcome))return unknown('missing_native_outcome');
     if(proof.status==='started'&&(!Number.isSafeInteger(proof.executionGeneration)||proof.executionGeneration<0))return unknown('missing_execution_generation');
     return {
-      ...proof,taskId:binding.value.session_key,sessionKey:binding.value.session_key,profile:binding.value.profile,
+      ...proof,taskId:job.nativeSession?.taskId||saved.session_id,sessionKey:binding.value.session_key,profile:binding.value.profile,
       source:'native_gateway_inspection',controllerWorkId:job.id,stateHash:state.hash,bindingHash:binding.hash,
     };
   }catch{return unknown('native_inspection_unavailable');}

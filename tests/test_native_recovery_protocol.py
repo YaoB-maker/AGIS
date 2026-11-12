@@ -166,10 +166,12 @@ class NativeRecoveryTests(unittest.TestCase):
             event = {"type": event_type, **values}
             events.append(event)
             if event_type == "native_session":
+                self.assertEqual(event["taskId"], "original")
+                self.assertEqual(event["sessionKey"], "gui:original")
                 commands.put_nowait({"type": "native_session_ready"})
             elif event_type == "native_admission":
                 self.assertEqual(event["sessionKey"], "gui:original")
-                self.assertEqual(event["taskId"], "gui:original")
+                self.assertEqual(event["taskId"], "original")
                 commands.put_nowait({"type": "native_admission_ack",
                                      "admissionId": event["admissionId"]})
         endpoint = SimpleNamespace(instance_id="host", api_origin="http://127.0.0.1")

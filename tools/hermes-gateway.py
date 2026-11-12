@@ -393,9 +393,9 @@ async def run(request):
                        "profile": profile, "profile_home": str(HOME),
                        "model": info.get("model"), "cwd": actual_cwd}
             save(binding_file, binding)
-        # The native Gateway runner supplies its stable session_key as task_id to the
-        # agent turn. Keep both private identifiers for the host-side binding check.
-        task_id = identity["sessionKey"]
+        # Gateway passes the durable session id as task_id to the top-level agent turn.
+        # The stable route key remains a separate identity field for the host-side check.
+        task_id = sid
         emit("native_session", sessionId=sid, taskId=task_id,
              sessionKey=identity["sessionKey"], model=info.get("model"), cwd=actual_cwd,
              profile=profile, gateway=discovery.endpoint.api_origin)

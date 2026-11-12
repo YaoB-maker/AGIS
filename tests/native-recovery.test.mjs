@@ -8,7 +8,7 @@ import {inspectNativeExecution,stopNativeExecution} from '../src/native-recovery
 
 function fixture(t){
   const cwd=fs.mkdtempSync(path.join(os.tmpdir(),'agis-inspect-'));t.after(()=>fs.rmSync(cwd,{recursive:true,force:true}));
-  const job={id:'job1',requestId:'request1',deadline:null,selectedWorkspaceRoot:cwd,workspaceRoot:cwd,nativeSession:{sessionId:'native1'}};
+  const job={id:'job1',requestId:'request1',deadline:null,selectedWorkspaceRoot:cwd,workspaceRoot:cwd,nativeSession:{sessionId:'native1',taskId:'native1',sessionKey:'gui:native1',workspaceRoot:cwd,profile:'default'}};
   const home=path.join(cwd,'.agis','native-hermes'),stateFile=path.join(home,crypto.createHash('sha256').update(job.requestId).digest('hex')+'.json');
   fs.mkdirSync(path.join(home,'bindings'),{recursive:true});
   const key=crypto.createHash('sha256').update(process.platform==='win32'?cwd.toLowerCase():cwd).digest('hex'),bindingFile=path.join(home,'bindings',key+'.json');
@@ -20,7 +20,7 @@ test('recovery inspection passes only immutable host file references and validat
   const f=fixture(t);let calls=0;
   const proof=await inspectNativeExecution({cwd:f.cwd,job:f.job,invocation:()=>({python:'fixture-python',script:'fixture.py'}),run:async(bin,args,options)=>{calls++;assert.equal(bin,'fixture-python');assert.equal(options.agentCall,false);const request=JSON.parse(options.input);assert.equal(request.mode,'inspect');assert.equal(request.state_file,f.stateFile);assert.equal(request.binding_file,f.bindingFile);assert.ok(!('message' in request));return {ok:true,text:JSON.stringify(f.proof)};}});
   assert.equal(calls,1);assert.equal(proof.source,'native_gateway_inspection');assert.equal(proof.status,'terminal');assert.equal(proof.controllerWorkId,'job1');
-  assert.equal(proof.taskId,'gui:native1');assert.equal(proof.sessionKey,'gui:native1');assert.equal(proof.profile,'default');
+  assert.equal(proof.taskId,'native1');assert.equal(proof.sessionKey,'gui:native1');assert.equal(proof.profile,'default');
 });
 test('changed cwd, session, admission or Gateway instance cannot release an unknown execution',async t=>{
   const f=fixture(t);
@@ -28,6 +28,12 @@ test('changed cwd, session, admission or Gateway instance cannot release an unkn
     const result=await inspectNativeExecution({cwd:f.cwd,job:f.job,invocation:()=>({python:'fake',script:'fake'}),run:async()=>({ok:true,text:JSON.stringify({...f.proof,[key]:value})})});
     assert.equal(result.status,'unknown');assert.equal(result.ok,false);
   }
+  const taskMismatch=await inspectNativeExecution({
+    cwd:f.cwd,
+    job:{...f.job,nativeSession:{...f.job.nativeSession,taskId:'other'}},
+    run:async()=>assert.fail('mismatched task id must not spawn'),
+  });
+  assert.equal(taskMismatch.status,'unknown');assert.equal(taskMismatch.ok,false);
 });
 test('inspection never infers a terminal receipt when files change during the probe or frozen context is missing',async t=>{
   const f=fixture(t);
