@@ -30,6 +30,27 @@ test('incomplete migration publishes no success marker and can retry preserving 
   assert.equal(ensureRecoveryBackup(cwd).files.length,1);
 });
 
+test('corrupt migration manifest fails closed and preserves the original metadata',t=>{
+  const cwd=fixture(t),file=path.join(cwd,'.agis','jobs','old.json');fs.writeFileSync(file,'{"version":1}');
+  const manifest=path.join(cwd,'.agis','migrations','hermes-dispatch-recovery-v1','manifest.json');
+  fs.mkdirSync(path.dirname(manifest),{recursive:true});fs.writeFileSync(manifest,'{corrupt manifest');
+  assert.throws(()=>ensureRecoveryBackup(cwd),/manifest|JSON|Unexpected/i);
+  assert.equal(fs.readFileSync(file,'utf8'),'{"version":1}');
+  assert.equal(fs.readFileSync(manifest,'utf8'),'{corrupt manifest');
+});
+
+test('rollback remains manual and never overwrites later user or metadata changes',t=>{
+  const cwd=fixture(t),metadata=path.join(cwd,'.agis','jobs','old.json'),business=path.join(cwd,'business.txt');
+  fs.writeFileSync(metadata,'{"version":1}');fs.writeFileSync(business,'user edit before');
+  const backup=ensureRecoveryBackup(cwd);
+  assert.equal(backup.restore,'manual_review_only_no_automatic_overwrite');
+  fs.writeFileSync(metadata,'{"version":2}');fs.writeFileSync(business,'user edit after');
+  assert.deepEqual(ensureRecoveryBackup(cwd),backup);
+  assert.equal(fs.readFileSync(metadata,'utf8'),'{"version":2}');
+  assert.equal(fs.readFileSync(business,'utf8'),'user edit after');
+  assert.equal(fs.readFileSync(path.join(cwd,'.agis',backup.directory,'jobs','old.json'),'utf8'),'{"version":1}');
+});
+
 test('legacy run metadata is backed up before interruption recovery, without copying output artifacts',t=>{
   const cwd=fixture(t),run=path.join(cwd,'runs','old-run');fs.mkdirSync(run,{recursive:true});
   fs.writeFileSync(path.join(run,'meta.json'),'{"finishedAt":null}');fs.writeFileSync(path.join(run,'learning.json'),'{"status":"running"}');fs.writeFileSync(path.join(run,'private-output.txt'),'not migration metadata');

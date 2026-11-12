@@ -141,7 +141,7 @@ test('verification and adoption appear only when explicit linked records are sup
   };
   const chain = buildCallChainView({
     job: nativeJob(),
-    batches: [dispatchBatch()],
+    batches: [dispatchBatch({verificationStatus: 'pass'})],
     verification,
     adoption,
   });
@@ -220,4 +220,102 @@ test('bounded legacy work reports its deadline while native work reports unknown
   assert.equal(chain.round.mode, 'legacy_pipeline');
   assert.equal(chain.round.budget.kind, 'bounded');
   assert.equal(chain.round.budget.deadline, '2026-11-12T01:10:00.000Z');
+});
+
+test('oversized call chains retain the newest batches and expose the truncation boundary', () => {
+  const batches = Array.from({length: 101}, (_, index) => dispatchBatch({
+    batchId: `batch-${index}`,
+    status: index === 0 ? 'failed' : 'succeeded',
+    verificationStatus: index === 0 ? 'failed' : 'not_verified',
+    verification: index === 0 ? {status: 'failed', reason: 'omitted verification failure'} : undefined,
+    adoption: index === 0
+      ? {status: 'failed', reason: 'omitted adoption failure'}
+      : index === 100 ? {status: 'not_recorded'} : undefined,
+    tasks: index === 0 ? [{
+      ...dispatchBatch().tasks[0],
+      status: 'failed',
+    }] : undefined,
+    eventSequence: index,
+    createdAt: `2026-11-12T01:${String(index).padStart(2, '0')}:00.000Z`,
+  }));
+  const chain = buildCallChainView({job: nativeJob(), batches});
+
+  assert.equal(chain.dispatch.batchCount, 101);
+  assert.equal(chain.dispatch.batchesOmitted, 1);
+  assert.equal(chain.dispatch.batchesTruncated, true);
+  assert.equal(chain.dispatch.batches.length, 100);
+  assert.equal(chain.dispatch.batches[0].batchId, 'batch-1');
+  assert.equal(chain.dispatch.batches.at(-1).batchId, 'batch-100');
+  assert.equal(chain.dispatch.status, 'failed');
+  assert.equal(chain.stages.find(stage => stage.id === 'agent_execution').status, 'failed');
+  assert.equal(chain.stages.find(stage => stage.id === 'verification').status, 'failed');
+  assert.equal(chain.stages.find(stage => stage.id === 'adoption').status, 'failed');
+  assert.match(chain.verification.reason, /omitted verification failure/);
+  assert.match(chain.adoption.reason, /omitted adoption failure/);
+});
+
+test('an earlier explicit pass or adoption cannot override a later failed or unrecorded batch', () => {
+  const chain = buildCallChainView({
+    job: nativeJob(),
+    batches: [
+      dispatchBatch({
+        batchId: 'batch-old',
+        status: 'succeeded',
+        verificationStatus: 'pass',
+        verification: {status: 'pass', reason: 'old verification passed'},
+        adoption: {status: 'adopted', requestId: 'old-adoption', reason: 'old batch adopted'},
+      }),
+      dispatchBatch({
+        batchId: 'batch-new',
+        status: 'failed',
+        verificationStatus: 'failed',
+        verification: {status: 'failed', reason: 'new verification failed'},
+        adoption: {status: 'not_recorded', reason: 'new batch has no adoption'},
+      }),
+    ],
+  });
+
+  const stages = Object.fromEntries(chain.stages.map(stage => [stage.id, stage.status]));
+  assert.equal(stages.verification, 'failed');
+  assert.equal(stages.adoption, 'not_recorded');
+  assert.equal(chain.verification.reason, 'new verification failed');
+  assert.equal(chain.adoption.reason, 'new batch has no adoption');
+});
+
+test('missing, unknown and incomplete adoption records cannot be hidden by an earlier adopted batch', () => {
+  const adopted = dispatchBatch({
+    batchId: 'batch-adopted',
+    adoption: {status: 'adopted', requestId: 'adoption-1', reason: 'adopted evidence'},
+  });
+  const missing = dispatchBatch({batchId: 'batch-missing'});
+  delete missing.adoption;
+
+  const missingChain = buildCallChainView({job: nativeJob(), batches: [adopted, missing]});
+  const missingStages = Object.fromEntries(missingChain.stages.map(stage => [stage.id, stage.status]));
+  assert.equal(missingStages.adoption, 'not_recorded');
+  assert.equal(missingChain.adoption.status, 'not_recorded');
+  assert.match(missingChain.adoption.reason, /没有关联成果采用记录/);
+
+  for (const [uncertain, expected] of [
+    ['unknown', 'unknown'],
+    ['incomplete', 'incomplete'],
+    ['failed', 'failed'],
+    ['needs_review', 'unknown'],
+  ]) {
+    for (const batches of [
+      [adopted, dispatchBatch({batchId: 'batch-uncertain', adoption: {status: uncertain}})],
+      [dispatchBatch({batchId: 'batch-uncertain', adoption: {status: uncertain}}), adopted],
+    ]) {
+      const chain = buildCallChainView({job: nativeJob(), batches});
+      assert.equal(chain.stages.find(stage => stage.id === 'adoption').status, expected);
+      assert.equal(chain.adoption.status, expected);
+    }
+    const explicitChain = buildCallChainView({
+      job: nativeJob(),
+      batches: [dispatchBatch({batchId: 'batch-uncertain', adoption: {status: uncertain}})],
+      adoption: {status: 'adopted', requestId: 'explicit-overall-adoption'},
+    });
+    assert.equal(explicitChain.stages.find(stage => stage.id === 'adoption').status, expected);
+    assert.equal(explicitChain.adoption.status, expected);
+  }
 });

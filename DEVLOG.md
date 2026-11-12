@@ -132,3 +132,13 @@
 - 代码审查发现身份核验返回前存在短暂提交窗口，先补失败回归，再将初始状态改为未核验，校验成功后才开放写操作；所有既有浏览器夹具显式区分已核验测试态。
 - 最终npm test 694/694通过，0失败/取消/跳过，100.006秒；定向UI、Chat Workspace、Uploads UI和Discovery HTTP均通过。证据docs/reviews/2026-11-12-call-chain-validation.md。
 - 未调用真实模型、未启用Hermes工具、未做完整WebView2交互或Windows重启；真实闭环与OS稳定性分别留T-114/T-115，下一T-113。
+
+## 2026-11-12 — T-113 本地综合验收
+
+- 调用链状态改为全批次聚合，旧显式`pass`/`adopted`不能覆盖后续失败或`not_recorded`；查询层`getControllerView()`只物化最新最多100批和约1.2MB视图，全部历史仍参与总体状态计算，并返回快照。
+- 服务缓存仅在存在派发摘要时启用，签名包含job、最后事件、派发sequence和四层聚合摘要；旧`listByController()` fallback每次重建，防止批次内部变化被陈旧缓存掩盖。
+- 100次合成故障循环验证同requestId单次执行、重复读取不重派、未知执行门禁和验收状态边界；损坏manifest、备份失败与停止清理恢复保持失败关闭。
+- 100批历史无模型HTTP P95为jobs 17.578ms、call-chain 16.757ms、capabilities 14.808ms，响应小于2MB；真实Chrome 156的100事件到下一帧P95为17.9ms，最大18.7ms。
+- Node 20.3.0、20.4.0、20.11.0均未通过当时测试基线；`engines`收紧为`>=20.19.5`，该版本最终705/705通过，0失败/取消/跳过，111.553秒。Python协议11/11和15/15通过。
+- 迁移仅备份元数据，损坏记录失败关闭；本版不提供自动回退，回退须人工审查且冲突必须拒绝覆盖。多轮独立复审发现的旧状态误升、缺失/未知adoption、缓存门禁和未识别状态fail-open均已修复并形成回归，最终无剩余Critical/Important。
+- T-113证据docs/reviews/2026-11-12-local-acceptance-validation.md。未调用真实模型、未启用Hermes工具、未做WebView2或Windows重启；HC-11和完整环境退出条件仍归T-114/T-115。

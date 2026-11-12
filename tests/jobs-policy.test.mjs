@@ -67,7 +67,7 @@ test('whole-job budget keeps active work locked until signal cleanup settles, th
 
 test('stop signals locally and waits for real cleanup before cancellation and slot release', async t => {
   let signal, reject;
-  const f=await fixture(t,(m,e,options)=>{signal=options.signal;return new Promise((r,j)=>{reject=j;});},200);
+  const f=await fixture(t,(m,e,options)=>{signal=options.signal;return new Promise((r,j)=>{reject=j;});},2000);
   const job=f.jobs.submit({message:'stop me',requestId:'stop'});
   await until(()=>signal);
   let settled=false;

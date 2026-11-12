@@ -87,16 +87,46 @@ export function startServer({ port = 5180, host = "127.0.0.1", cwd = process.cwd
   const nativeHermes=createAgent===createChat && mainAgentInfo().id==='hermes';
   const startupInstance=crypto.randomUUID();
   const dispatchService=dispatchOptions.service;
+  const callChainCache=new Map();
   const callChainFor=job=>{
     let batches=[];
+    let dispatchSummary=null;
     let dispatchLookup={available:true};
-    if(dispatchService&&typeof dispatchService.listByController!=='function'){
+    if(dispatchService&&typeof dispatchService.listByController!=='function'&&typeof dispatchService.getControllerView!=='function'){
       dispatchLookup={available:false,reason:'dispatch_service_query_unavailable'};
+    }else if(dispatchService&&typeof dispatchService.getControllerView==='function'){
+      try{
+        dispatchSummary=dispatchService.getControllerView(job.id);
+        batches=dispatchSummary?.batches||[];
+      }
+      catch(error){dispatchLookup={available:false,reason:redactDiagnostics(error?.message||error||'dispatch_query_failed').slice(0,1000)};}
     }else if(dispatchService){
       try{batches=dispatchService.listByController(job.id);}
       catch(error){dispatchLookup={available:false,reason:redactDiagnostics(error?.message||error||'dispatch_query_failed').slice(0,1000)};}
     }
-    return buildCallChainView({job,batches,dispatchLookup});
+    const lastEvent=Array.isArray(job.events)?job.events.at(-1):null;
+    const signature=JSON.stringify({
+      job:{
+        id:job.id,requestId:job.requestId,status:job.status,phase:job.phase,reason:job.reason,
+        needsUser:job.needsUser,deadline:job.deadline,nativeMode:job.nativeMode,
+        startedAt:job.startedAt,finishedAt:job.finishedAt,runId:job.runId,eventCount:job.events?.length||0,lastEvent,
+      },
+      dispatch:dispatchSummary?{
+        sequence:dispatchSummary.sequence,batchCount:dispatchSummary.batchCount,
+        batchesOmitted:dispatchSummary.batchesOmitted,batchesTruncated:dispatchSummary.batchesTruncated,
+        dispatchStatus:dispatchSummary.dispatchStatus,executionStatus:dispatchSummary.executionStatus,
+        verificationStatus:dispatchSummary.verificationStatus,adoptionStatus:dispatchSummary.adoptionStatus,
+      }:null,
+      dispatchLookup,
+    });
+    const cached=dispatchSummary?callChainCache.get(job.id):null;
+    if(cached?.signature===signature)return cached.view;
+    const view=buildCallChainView({job,batches,dispatchSummary,dispatchLookup});
+    if(dispatchSummary){
+      callChainCache.delete(job.id);callChainCache.set(job.id,{signature,view});
+      if(callChainCache.size>250)callChainCache.delete(callChainCache.keys().next().value);
+    }
+    return view;
   };
   const jobView=job=>job?{...job,callChain:callChainFor(job)}:job;
   const submit = input => { if(projectsError)throw new Error('项目管理状态无法核验，已暂停写任务，请先修复项目管理记录');if (restoring) throw new Error('经验版本正在恢复，请稍后提交新工作'); if(projects?.projectBusy('default'))throw new Error('当前项目的长期目标正在执行，请等待或暂停目标');const job=jobs.submit(input);projects?.notifyIdle();return job; };

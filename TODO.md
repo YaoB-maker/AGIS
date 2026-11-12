@@ -119,14 +119,14 @@
   结果: PASS
   证据: docs/reviews/2026-11-12-call-chain-validation.md
 
-- [ ] T-113 完成本地闭环、故障矩阵和独立审查
+- [x] T-113 完成本地闭环、故障矩阵和独立审查
   类型: 验收
   依赖: T-112
   文件: tests/, docs/reviews/, TODO.md, DEVLOG.md, PROJECT_STATE.md
   验收: HC-01至10和旧R-01至11有关闭证据；离线不冒称真实接入
   验证: npm test、Python协议、100次故障与事件测量、迁移/容量/Node最低版本、独立审查
-  结果: 未执行
-  证据: 待生成
+  结果: PASS
+  证据: docs/reviews/2026-11-12-local-acceptance-validation.md
 
 - [!] T-114 原Hermes会话真实分配与回传验收
   类型: 验收

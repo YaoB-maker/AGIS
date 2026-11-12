@@ -9,6 +9,7 @@ import {redactDiagnostics} from './diagnostics.mjs';
 import {runNativeDispatch} from './adapters/native-dispatch.mjs';
 import {getExecutionLeases} from './execution-leases.mjs';
 import {policySnapshot} from './policy.mjs';
+import {aggregateStatus,aggregateVerificationStatus,aggregateAdoptionStatus} from './call-chain.mjs';
 
 const terminal=new Set(['succeeded','failed','cancelled','execution_unknown']);
 const copy=value=>structuredClone(value);
@@ -43,8 +44,9 @@ export function createDispatchService({cwd,adapters=ADAPTERS,executeTask=execute
   let state=copy(store.state),closed=false,fault=null,scheduled=false,active=null;
   const promises=new Set();
   const parentHandles=new Map(),implicitParents=new Set();
+  const controllerCache=new Map();
   const stamp=()=>new Date(now()).toISOString();
-  const persist=next=>{try{store.save(next);state=next;}catch(error){fault=error;throw error;}};
+  const persist=next=>{try{store.save(next);state=next;controllerCache.clear();}catch(error){fault=error;throw error;}};
   const event=(batch,type,data={})=>{
     batch.eventSequence=(batch.eventSequence||0)+1;
     batch.events.push({eventId:batch.eventSequence,time:stamp(),type,...data});
@@ -96,6 +98,52 @@ export function createDispatchService({cwd,adapters=ADAPTERS,executeTask=execute
       for(const task of snapshot.tasks)for(const key of ['goal','title','allowedPaths','acceptance'])delete task[key];
     }
     return snapshot;
+  }
+  function controllerBatches(controllerWorkId){
+    gate();
+    if(typeof controllerWorkId!=='string'||!/^[a-zA-Z0-9_-]{1,150}$/.test(controllerWorkId))throw dispatchError('invalid_request','A valid controller work ID is required');
+    return Object.values(state.batches)
+      .filter(batch=>batch.owner.controllerWorkId===controllerWorkId)
+      .sort((left,right)=>String(left.createdAt).localeCompare(String(right.createdAt)));
+  }
+  function publicSnapshot(batch){
+    const snapshot=view(batch);
+    if(!snapshot.contractRef&&batch.contract){
+      snapshot.contractRef={kind:'dispatch_state_contract',batchId:batch.batchId,sha256:digest(batch.contract),byteLength:bytes(batch.contract)};
+    }
+    delete snapshot.contract;
+    delete snapshot.owner;
+    delete snapshot.requestKey;
+    delete snapshot.inputHash;
+    return snapshot;
+  }
+  function controllerView(controllerWorkId){
+    gate();
+    if(controllerCache.has(controllerWorkId))return controllerCache.get(controllerWorkId);
+    const all=controllerBatches(controllerWorkId);
+    const retained=[];
+    let retainedBytes=0;
+    for(const batch of all.slice(-100).reverse()){
+      const snapshot=publicSnapshot(batch),size=Buffer.byteLength(JSON.stringify(snapshot));
+      if(retained.length&&retainedBytes+size>1_200_000)break;
+      retained.unshift(snapshot);retainedBytes+=size;
+    }
+    const result={
+      batches:retained,
+      batchCount:all.length,
+      batchesOmitted:Math.max(0,all.length-retained.length),
+      batchesTruncated:retained.length<all.length,
+      sequence:all.reduce((maximum,batch)=>Math.max(maximum,batch.eventSequence||0),0),
+      dispatchStatus:aggregateStatus(all.map(batch=>batch.status)),
+      executionStatus:aggregateStatus(all.flatMap(batch=>batch.tasks.map(task=>task.status))),
+      verificationStatus:aggregateVerificationStatus(all.flatMap(batch=>[
+        batch.verificationStatus,
+        batch.verification?.status,
+      ])),
+      adoptionStatus:aggregateAdoptionStatus(all.map(batch=>batch.adoption?.status||'not_recorded')),
+    };
+    controllerCache.set(controllerWorkId,result);
+    return result;
   }
   function update(id,work){const next=copy(state);work(next.batches[id],next);persist(next);}
   function releaseUnstarted(batch,next,status,reason){
@@ -240,23 +288,9 @@ export function createDispatchService({cwd,adapters=ADAPTERS,executeTask=execute
     },
     get(context,id,{after=0}={}){return view(owned(context,id),after);},
     listByController(controllerWorkId){
-      gate();
-      if(typeof controllerWorkId!=='string'||!/^[a-zA-Z0-9_-]{1,150}$/.test(controllerWorkId))throw dispatchError('invalid_request','A valid controller work ID is required');
-      return Object.values(state.batches)
-        .filter(batch=>batch.owner.controllerWorkId===controllerWorkId)
-        .sort((left,right)=>String(left.createdAt).localeCompare(String(right.createdAt)))
-        .map(batch=>{
-          const snapshot=view(batch);
-          if(!snapshot.contractRef&&batch.contract){
-            snapshot.contractRef={kind:'dispatch_state_contract',batchId:batch.batchId,sha256:digest(batch.contract),byteLength:bytes(batch.contract)};
-          }
-          delete snapshot.contract;
-          delete snapshot.owner;
-          delete snapshot.requestKey;
-          delete snapshot.inputHash;
-          return snapshot;
-        });
+      return copy(controllerView(controllerWorkId).batches);
     },
+    getControllerView:controllerWorkId=>copy(controllerView(controllerWorkId)),
     async wait(context,id,options={}){
       const {after=0,timeoutMs=1000}=options;
       if(!Number.isSafeInteger(timeoutMs)||timeoutMs<0||timeoutMs>30000)throw dispatchError('invalid_request','Wait must be between 0 and 30000 ms');

@@ -86,7 +86,7 @@ test('原生 stderr 里的凭证不进入任务摘要、接力判断或落盘诊
   const taskResult = result.results.get('t1').result;
   const runFiles = fs.readdirSync(path.join(cwd, 'runs'), { recursive: true, withFileTypes: true })
     .filter(entry => entry.isFile())
-    .map(entry => fs.readFileSync(path.join(entry.parentPath, entry.name), 'utf8'))
+    .map(entry => fs.readFileSync(path.join(entry.parentPath || entry.path, entry.name), 'utf8'))
     .join('\n');
   assert.match(taskResult.summary, /usage limit/);
   assert.equal(relayCalls, 1);

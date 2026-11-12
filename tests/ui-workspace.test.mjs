@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import {performance} from 'node:perf_hooks';
 import {workspaceCapabilities} from '../src/web/capabilities.mjs';
 import {PAGE} from '../src/web/ui.mjs';
 import {STYLES} from '../src/web/styles.mjs';
@@ -24,7 +25,7 @@ function browser({identityReady=true}={}) {
     close() { this.closed=true; }
     addEventListener(name,fn) { this.listeners[name]=fn; }
   }
-  const context=vm.createContext({document:{getElementById:get,createElement:()=>new Element(),querySelectorAll:()=>[],addEventListener(){},body:new Element(),hidden:false},window:{addEventListener(){},matchMedia:()=>({matches:false,addEventListener(){}})},EventSource:Source,AbortSignal,Intl,Date,Map,Set,console,crypto:{randomUUID:()=>`request-${calls.length}`},sessionStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},setTimeout:()=>1,clearTimeout(){},fetch:async(url,options={})=>{calls.push({url,options});const data=await respond(url,options);return {ok:true,status:200,json:async()=>data};}});
+  const context=vm.createContext({document:{getElementById:get,createElement:()=>new Element(),querySelectorAll:()=>[],addEventListener(){},body:new Element(),hidden:false},window:{addEventListener(){},matchMedia:()=>({matches:false,addEventListener(){}})},EventSource:Source,AbortSignal,Intl,Date,Map,Set,console,crypto:{randomUUID:()=>`request-${calls.length}`},performance,sessionStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},setTimeout:()=>1,clearTimeout(){},fetch:async(url,options={})=>{calls.push({url,options});const data=await respond(url,options);return {ok:true,status:200,json:async()=>data};}});
   vm.runInContext(fs.readFileSync(new URL('../src/web/app.js',import.meta.url),'utf8'),context);
   if(identityReady)vm.runInContext('identityCompatible=true',context);
   return {get,calls,sources,storage,run:code=>vm.runInContext(code,context),respond:fn=>{respond=fn;}};
@@ -170,6 +171,36 @@ test('调用链旧响应不能覆盖更高 sequence，普通聊天不伪造派�
   html=b.get('chat-log').innerHTML;
   assert.match(html,/session-11/);
   assert.doesNotMatch(html,/session-10/);
+});
+
+test('调用链容量截断在界面明确显示，不静默隐藏后续批次',()=>{
+  const b=browser();
+  b.run(`mergeJob({id:'truncated',status:'succeeded',deadline:null,events:[],callChain:{
+    version:1,controllerWorkId:'truncated',sequence:101,
+    round:{mode:'native_chat',status:'succeeded',native:{},budget:{kind:'external_unknown',cost:{status:'unknown'}},evidence:{}},
+    dispatch:{recorded:true,lookupStatus:'recorded',status:'succeeded',batchCount:101,batchesOmitted:1,batchesTruncated:true,batches:Array.from({length:100},(_,index)=>({batchId:'batch-'+(index+1),status:'succeeded',verificationStatus:'not_verified',tasks:[]}))},
+    verification:{status:'not_verified'},adoption:{status:'not_recorded'},stages:[],limitations:[]
+  }})`);
+  assert.match(b.get('chat-log').innerHTML,/最近 100 批.*共 101 批.*省略 1 批/);
+});
+
+test('100 个合成事件的脚本渲染微基准 P95 不超过 1 秒',t=>{
+  const b=browser();
+  b.run(`recovering=false;mergeJob({id:'latency',message:'测量事件渲染',status:'running',phase:'executing',startedAt:new Date().toISOString(),events:[]})`);
+  const p95=b.run(`
+    (()=>{
+      const samples=[];
+      for(let index=1;index<=100;index++){
+        const started=performance.now();
+        receiveEvent('latency',{eventId:index,type:'native_delta',text:'事件 '+index+' '});
+        samples.push(performance.now()-started);
+      }
+      samples.sort((left,right)=>left-right);
+      return samples[Math.ceil(samples.length*0.95)-1];
+    })()
+  `);
+  t.diagnostic(`100-event script render microbenchmark P95: ${p95.toFixed(3)} ms`);
+  assert.ok(p95<=1000,`P95 ${p95.toFixed(3)} ms exceeds 1000 ms`);
 });
 
 test('调用链外部字段全部转义，能力面板展示模式限制和只读边界',()=>{

@@ -46,7 +46,7 @@ function status(value, fallback = 'unknown') {
   return text(value, 80) || fallback;
 }
 
-function aggregate(values) {
+export function aggregateStatus(values) {
   const present = values.map(value => status(value, '')).filter(Boolean);
   if (!present.length) return 'not_recorded';
   if (present.includes('execution_unknown')) return 'execution_unknown';
@@ -58,13 +58,42 @@ function aggregate(values) {
   return present.at(-1);
 }
 
-function verificationStatus(values) {
+export function aggregateVerificationStatus(values) {
   const present = values.map(value => status(value, '')).filter(Boolean);
   if (!present.length) return 'not_recorded';
-  if (present.some(value => ['incomplete', 'unknown', 'not_verified'].includes(value))) return 'not_verified';
   if (present.some(value => ['fail', 'failed'].includes(value))) return 'failed';
+  if (present.some(value => ['incomplete', 'unknown', 'not_verified'].includes(value))) return 'not_verified';
   if (present.every(value => ['pass', 'verified'].includes(value))) return 'pass';
   return present.at(-1);
+}
+
+export function aggregateAdoptionStatus(values) {
+  const present = values.map(value => status(value, '')).filter(Boolean);
+  if (!present.length) return 'not_recorded';
+  if (present.includes('execution_unknown')) return 'execution_unknown';
+  if (present.some(value => ['fail', 'failed', 'rejected', 'conflict'].includes(value))) return 'failed';
+  if (present.includes('cancelled')) return 'cancelled';
+  if (present.includes('interrupted')) return 'interrupted';
+  if (present.some(value => ['queued', 'running', 'waiting_user', 'stopping', 'pending'].includes(value))) return 'running';
+  if (present.includes('unknown')) return 'unknown';
+  if (present.includes('incomplete')) return 'incomplete';
+  if (present.includes('not_recorded')) return 'not_recorded';
+  if (present.every(value => ['adopted', 'completed', 'succeeded'].includes(value))) return 'adopted';
+  return 'unknown';
+}
+
+function statusMatches(value, target) {
+  const current = status(value, '');
+  if (target === 'failed') return ['fail', 'failed'].includes(current);
+  if (target === 'not_verified') return ['incomplete', 'unknown', 'not_verified'].includes(current);
+  if (target === 'pass') return ['pass', 'verified'].includes(current);
+  if (target === 'adopted') return ['adopted', 'completed', 'succeeded'].includes(current);
+  return current === target;
+}
+
+function latestStatusRecord(records, target) {
+  if (!target) return null;
+  return records.filter(Boolean).findLast(record => statusMatches(record.status, target)) || null;
 }
 
 function nativeSession(job) {
@@ -222,31 +251,56 @@ export function buildCallChainView({
   batches = [],
   verification = null,
   adoption = null,
+  dispatchSummary = null,
   dispatchLookup = {available: true},
   now = Date.now,
 } = {}) {
   if (!job || typeof job !== 'object' || Array.isArray(job)) throw new TypeError('A public job record is required');
 
   const mode = job.nativeMode === true || job.deadline === null ? 'native_chat' : 'legacy_pipeline';
-  const batchList = (Array.isArray(batches) ? batches : []).slice(0, 100).map(batchView);
-  const dispatched = batchList.length > 0;
+  const allBatchViews = (Array.isArray(batches) ? batches : []).map(batchView);
+  const summary = dispatchSummary && typeof dispatchSummary === 'object' && !Array.isArray(dispatchSummary)
+    ? dispatchSummary
+    : null;
+  const batchCount = integer(summary?.batchCount) ?? allBatchViews.length;
+  const batchList = summary ? allBatchViews : allBatchViews.slice(-100);
+  const batchesOmitted = integer(summary?.batchesOmitted) ?? Math.max(0, batchCount - batchList.length);
+  const batchesTruncated = summary?.batchesTruncated === true || batchesOmitted > 0;
+  const dispatched = batchCount > 0 || batchList.length > 0;
   const lookupAvailable = dispatchLookup?.available !== false;
-  const dispatchStatus = !lookupAvailable ? 'unavailable' : dispatched ? aggregate(batchList.map(batch => batch.status)) : 'not_recorded';
-  const executionStatus = aggregate(batchList.flatMap(batch => batch.tasks.map(task => task.status)));
-  const recordedVerification = verificationView(verification)
-    || batchList.map(batch => batch.verification).find(Boolean)
-    || null;
-  const recordedAdoption = adoptionView(adoption)
-    || batchList.map(batch => batch.adoption).find(Boolean)
-    || null;
-  const verified = recordedVerification?.status || verificationStatus(batchList.map(batch => batch.verificationStatus));
-  const adopted = recordedAdoption?.status || 'not_recorded';
+  const dispatchStatus = !lookupAvailable
+    ? 'unavailable'
+    : status(summary?.dispatchStatus, '') || (dispatched ? aggregateStatus(allBatchViews.map(batch => batch.status)) : 'not_recorded');
+  const executionStatus = status(summary?.executionStatus, '')
+    || aggregateStatus(allBatchViews.flatMap(batch => batch.tasks.map(task => task.status)));
+  const verificationDetails = [
+    verificationView(verification),
+    ...allBatchViews.map(batch => batch.verification),
+  ].filter(Boolean);
+  const verified = status(summary?.verificationStatus, '')
+    || aggregateVerificationStatus([
+      ...allBatchViews.map(batch => batch.verificationStatus),
+      ...verificationDetails.map(record => record.status),
+    ]);
+  const recordedVerification = latestStatusRecord(verificationDetails, verified);
+  const explicitAdoption = adoptionView(adoption);
+  const adoptionDetails = [
+    explicitAdoption,
+    ...allBatchViews.map(batch => batch.adoption),
+  ].filter(Boolean);
+  const batchAdoptionStatuses = allBatchViews.map(batch => batch.adoption?.status || 'not_recorded');
+  const adopted = status(summary?.adoptionStatus, '')
+    || aggregateAdoptionStatus(explicitAdoption
+      ? [explicitAdoption.status, ...batchAdoptionStatuses.filter(value => value !== 'not_recorded')]
+      : batchAdoptionStatuses);
+  const recordedAdoption = latestStatusRecord(adoptionDetails, adopted);
   const session = nativeSession(job);
   const generatedAt = new Date(now()).toISOString();
   const eventSequence = Array.isArray(job.events) ? job.events.length : 0;
   const sequence = Math.max(
     eventSequence,
-    ...batchList.map(batch => Math.max(batch.eventSequence || 0, batch.cursor || 0)),
+    integer(summary?.sequence) || 0,
+    ...allBatchViews.map(batch => Math.max(batch.eventSequence || 0, batch.cursor || 0)),
   );
 
   return {
@@ -282,6 +336,9 @@ export function buildCallChainView({
       recorded: dispatched,
       lookupStatus: !lookupAvailable ? 'unavailable' : dispatched ? 'recorded' : 'not_recorded',
       status: dispatchStatus,
+      batchCount,
+      batchesOmitted,
+      batchesTruncated,
       reason: lookupAvailable
         ? dispatched ? null : 'native_tool_dispatch_not_recorded'
         : status(dispatchLookup?.reason, 'dispatch_service_unavailable'),
@@ -291,17 +348,23 @@ export function buildCallChainView({
       status: verified,
       reason: verified === 'not_verified'
         ? '任务执行完成或原生回合完成均不等于独立验收通过'
+        : verified === 'failed'
+          ? '至少一个批次的独立验收失败'
         : verified === 'not_recorded' ? '当前工作没有关联独立验收记录' : null,
       manifestHash: null,
       verifiedAt: null,
       evidenceRef: null,
     },
     adoption: recordedAdoption || {
-      status: 'not_recorded',
+      status: adopted,
       requestId: null,
       deliveryHash: null,
       manifestHash: null,
-      reason: '当前工作没有关联成果采用记录',
+      reason: adopted === 'not_recorded'
+        ? '当前工作仍有批次没有关联成果采用记录'
+        : adopted === 'unknown'
+          ? '至少一个批次的成果采用状态未知'
+          : adopted === 'incomplete' ? '成果采用证据不完整' : null,
       adoptedAt: null,
       evidenceRef: null,
     },
@@ -309,14 +372,15 @@ export function buildCallChainView({
       stage('native_round', job.status, 'job', 'Hermes 原生回合状态'),
       stage('dispatch', dispatchStatus, 'dispatch', dispatched ? 'AGIS 派发批次状态' : '未记录 AGIS 原生工具派发'),
       stage('agent_execution', executionStatus, 'dispatch.task', '执行 Agent 的结构化任务状态'),
-      stage('verification', verified, recordedVerification?.source || 'dispatch.verificationStatus', '独立验收状态'),
-      stage('adoption', adopted, recordedAdoption?.source || 'dispatch.adoption', '成果采用状态'),
+      stage('verification', verified, 'dispatch.verificationStatus', '独立验收状态'),
+      stage('adoption', adopted, 'dispatch.adoption', '成果采用状态'),
     ],
     limitations: [
       '原生回合完成状态不等同于独立验收，也不代表成果已经采用。',
       '执行 Agent 完成状态不等同于独立验收。',
       '原生 Hermes 的内部模型调用数和费用为外部不可核算；deadline=null 不表示无限预算。',
       '当前页面只展示结构化状态；自然语言中的“完成”“通过”不会提升状态。',
+      ...(batchesTruncated ? [`调用链仅返回最近 ${batchList.length} 批；另有 ${batchesOmitted} 个较早批次未展开，但全部批次仍参与总体状态计算。`] : []),
     ],
   };
 }

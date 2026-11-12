@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {createDispatchService} from '../src/dispatch.mjs';
 import {openDispatchStore} from '../src/dispatch-store.mjs';
+import {saveRecord} from '../src/project-store.mjs';
 
 function fixture(t,options={}){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'agis-dispatch-'));
@@ -21,6 +22,25 @@ function fixture(t,options={}){
 }
 const done=async(service,ctx,id)=>{for(let i=0;i<100;i++){const r=await service.wait(ctx,id,{timeoutMs:50});if(['succeeded','failed','cancelled','execution_unknown'].includes(r.status))return r;}throw Error('fixture did not settle');};
 function deferred(){let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};}
+
+test('cached controller views cannot bypass persistence or closed-service gates',async t=>{
+  const f=fixture(t);let failWrites=false;
+  const s=f.open({saveState:(file,value)=>{
+    if(failWrites)throw new Error('synthetic persistence failure');
+    return saveRecord(file,value);
+  }});
+  const receipt=s.submit(f.input,f.context);
+  await done(s,f.context,receipt.batchId);
+  assert.equal(s.getControllerView('controller-1').dispatchStatus,'succeeded');
+
+  failWrites=true;
+  assert.throws(()=>s.submit({...f.input,requestId:'req-after-failure'},f.context),/synthetic persistence failure/);
+  assert.throws(()=>s.getControllerView('controller-1'),e=>e.code==='persistence_failed');
+  assert.throws(()=>s.listByController('controller-1'),e=>e.code==='persistence_failed');
+
+  await s.close();
+  assert.throws(()=>s.getControllerView('controller-1'),e=>e.code==='service_closed');
+});
 
 test('explicit adapter dispatch is durable, deduplicated and not independently accepted',async t=>{
   const f=fixture(t),s=f.open(),receipt=s.submit(f.input,f.context);
