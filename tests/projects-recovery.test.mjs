@@ -71,7 +71,7 @@ function fixture(t, hooks = {}) {
       fs.writeFileSync(path.join(goal.workspace.root, 'app.mjs'), stage.id);
       return { passed: true, runId: `fixture-${stage.id}` };
     })),
-    runFinal: input => meter('final', input, hooks.final || (async () => ({ verdict: 'pass', reason: 'fixture final verdict' }))),
+    runFinal: input => meter('final', input, async value => ({ manifestHash: 'f'.repeat(64), ...await (hooks.final || (async () => ({ verdict: 'pass', reason: 'fixture final verdict' })))(value) })),
     runRecovery: input => meter('recovery', input, hooks.recovery || (async () => ({ verdict: 'pass', reason: 'fixture interrupted stage verified' }))),
   };
   const previewManager = {

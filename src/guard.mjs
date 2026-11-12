@@ -148,6 +148,14 @@ export function diffSnapshots(before, after) {
   return { added, modified, removed };
 }
 
+/** Stable digest of the evidence snapshot, independent of directory iteration order. */
+export function snapshotHash(value) {
+  const files = [...(value instanceof Map ? value.entries() : [])]
+    .map(([name, state]) => [String(name), String(state)])
+    .sort(([left], [right]) => left.localeCompare(right, 'en'));
+  return createHash('sha256').update(JSON.stringify({files})).digest('hex');
+}
+
 /** 判断一个相对路径是否落在某个允许前缀内。"." 表示全允许。 */
 export function isAllowed(relPath, allowedPaths) {
   const p = relPath.replace(/\\/g, "/");

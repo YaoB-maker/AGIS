@@ -8,6 +8,12 @@ import { runPipeline } from '../src/pipeline.mjs';
 import { policySnapshot } from '../src/policy.mjs';
 import { ADAPTERS } from '../src/adapters/registry.mjs';
 
+const resolveExecutionIdentity = async (adapterId, { invocationId }) => ({
+  adapterId, identityVerified: true, source: 'host_bound_native', invocationId,
+  observationId: `local:${invocationId}`, modelId: 'local-test-model',
+  providerId: 'local-test-provider', accountId: 'local-test-account',
+});
+
 function workspace(t) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agis-mandate-review-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
@@ -113,6 +119,7 @@ test('pipeline 未传 policy 时在执行前及结束后均保存完整默认规
   const outcome = await runPipeline({
     cwd, goal: '验证没有显式规则参数时仍冻结完整默认规则', adapter: adapterId,
     plannerAdapter: 'must-not-call-model', verifierAdapter: 'must-not-call-model',
+    resolveExecutionIdentity,
     taskPlan: [{
       id: 't1', title: '检查默认规则快照', goal: '在本地替身开始执行前核对完整规则快照',
       acceptance: ['执行前已有完整规则快照'], allowedPaths: ['out.txt'], adapterId,

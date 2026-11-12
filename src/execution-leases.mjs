@@ -153,6 +153,17 @@ function createRegistry(cwd){
       if(proof?.source!=='native_gateway_inspection'||proof.status!=='terminal'||proof.controllerWorkId!==workId||typeof proof.sessionId!=='string'||!proof.sessionId||typeof proof.admissionId!=='string'||!proof.admissionId||fs.realpathSync(proof.workspaceRoot)!==fs.realpathSync(record.workspaceRoot))throw dispatchError('invalid_recovery_proof','Native terminal evidence does not match the recovered work');
       mutate(next=>{const p=next.parents[workId];p.status='completed';p.finishedAt=new Date().toISOString();p.reconciledAt=p.finishedAt;p.reconciliation={source:proof.source,sessionId:proof.sessionId,admissionId:proof.admissionId,status:proof.status};});
     },
+    reconcileLegacyAdoption({workId,requestId,workspaceRoot,proof}){
+      const record=state.parents[workId];
+      if(!record||record.kind!=='legacy_adoption'||record.status!=='execution_unknown'||record.children.length)throw dispatchError('execution_unknown','Recovered parent is not an unreconciled adoption');
+      if(state.writer&&(state.writer.parentId!==workId||state.writer.state!=='execution_unknown'))throw dispatchError('execution_unknown','Another writer is not awaiting reconciliation');
+      if(typeof requestId!=='string'||!requestId||proof?.status!=='adopted'||proof.requestId!==requestId||typeof proof.hash!=='string'||!proof.hash||fs.realpathSync(workspaceRoot)!==record.workspaceRoot)throw dispatchError('invalid_recovery_proof','Adoption result does not match the recovered intent');
+      mutate(next=>{
+        if(next.writer?.parentId===workId)next.writer=null;
+        const p=next.parents[workId];p.status='completed';p.finishedAt=new Date().toISOString();p.reconciledAt=p.finishedAt;
+        p.reconciliation={source:'source_adoption_journal',requestId,hash:proof.hash,status:proof.status};
+      });
+    },
     async waitParent(handle){
       for(;;){
         const record=parent(handle);

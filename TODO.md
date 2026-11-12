@@ -101,14 +101,14 @@
   结果: PASS
   证据: docs/reviews/2026-11-12-native-recovery-validation.md
 
-- [ ] T-111 独立验收、manifest与采用对账
+- [x] T-111 独立验收、manifest与采用对账
   类型: 开发
   依赖: T-106, T-107, T-110
-  文件: src/verifier.mjs, src/pipeline.mjs, src/project-runtime.mjs, src/projects.mjs, src/project-workspaces.mjs, tests/
+  文件: src/guard.mjs, src/orchestrator.mjs, src/verifier.mjs, src/pipeline.mjs, src/project-runtime.mjs, src/projects.mjs, src/execution-leases.mjs, src/web/projects.js, tests/
   验收: HC-10；Hermes选验收角色，主机不变性/独立性检查；R-02/10/11关闭
-  验证: 所有模式验收改文件拒绝、身份预检、采用冲突和落盘崩溃RED→GREEN
-  结果: 未执行
-  证据: 待生成
+  验证: 所有模式验收改文件拒绝、身份预检、交付版本绑定、采用冲突及三个落盘崩溃窗口RED→GREEN
+  结果: PASS
+  证据: docs/reviews/2026-11-12-independent-verification-validation.md
 
 - [ ] T-112 展示Hermes到Agent的完整调用链
   类型: 开发

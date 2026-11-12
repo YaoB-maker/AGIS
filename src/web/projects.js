@@ -61,7 +61,7 @@
     $('projects-plan').disabled = writing || !current || current.status === 'running' || !hasRevision(current);
     $('projects-review-approval').disabled = writing || !hasRevision(current) || !arr(current?.stages).length || current?.status === 'running';
     $('projects-approve').disabled = writing || !sameReview(approvalReview) || !$('projects-approval-check').checked;
-    $('projects-adopt').disabled = writing || !sameReview(adoptReview) || adoptReview.hash !== current?.delivery?.hash || !$('projects-adopt-check').checked;
+    $('projects-adopt').disabled = writing || !sameReview(adoptReview) || adoptReview.hash !== current?.delivery?.hash || adoptReview.manifestHash !== current?.delivery?.manifestHash || adoptReview.contractRevision !== current?.delivery?.contractRevision || !$('projects-adopt-check').checked;
     $('projects-start').disabled = writing || !approved(current) || !arr(current?.stages).length || !['planned', 'approved', 'queued', 'ready'].includes(current?.status);
     $('projects-pause').disabled = writing || !current || !['running', 'queued'].includes(current.status);
     $('projects-resume').disabled = writing || !approved(current) || !['paused', 'stopped', 'interrupted', 'blocked'].includes(current?.status);
@@ -117,7 +117,8 @@
     $('projects-detail-project').textContent = project()?.name || projectId;
     $('projects-detail-title').textContent = current.goal || current.title || '目标详情';
     $('projects-detail-dialog').setAttribute('data-status',current.status||'');$('projects-execution-hint').textContent=current.status==='delivered'?'交付已通过独立检查，体验后可确认采用。':current.status==='adopted'?'此交付已采用。':current.status==='stopped'?'目标已停止，如需修改请编辑后重新批准。':'批准与启动是两个独立操作。';
-    $('projects-detail-content').innerHTML = '<span class="projects-badge">' + esc(stateLabel(current.status)) + '</span>' + (current.needsUser ? '<p>需要用户确认</p>' : '') + (current.reason ? '<p>' + esc(current.reason) + '</p>' : '') + '<p class="projects-muted">版本 ' + esc(current.revision ?? '未知') + ' · ' + (approved(current) ? '此版本已有批准' : '此版本尚无有效批准') + '</p><h3>执行用量</h3>' + ledgerHTML(current) + (current.preparation ? '<details><summary>规划 prepare 用量（单独额度）</summary>' + ledgerHTML({ ledger: current.preparation }) + '</details>' : '') + (arr(current.questions).length?'<section class="projects-review"><h3>需要补充的关键要求</h3>'+itemList(current.questions)+'<p>请编辑目标补充答案，再生成计划。</p></section>':'') + '<details><summary>目标、范围与阶段详情</summary>' + contractHTML(current) + '</details>' + (current.delivery ? '<details><summary>交付记录</summary><dl>' + row('状态', current.delivery.status || '未核实') + row('交付哈希', current.delivery.hash || '未知') + row('说明', current.delivery.summary || current.delivery.reason || '请查看变更并核对验收证据') + '</dl></details>' : '');
+    const adoptionIntent = current.adoptionIntent;
+    $('projects-detail-content').innerHTML = '<span class="projects-badge">' + esc(stateLabel(current.status)) + '</span>' + (current.needsUser ? '<p>需要用户确认</p>' : '') + (current.reason ? '<p>' + esc(current.reason) + '</p>' : '') + '<p class="projects-muted">版本 ' + esc(current.revision ?? '未知') + ' · ' + (approved(current) ? '此版本已有批准' : '此版本尚无有效批准') + '</p><h3>执行用量</h3>' + ledgerHTML(current) + (current.preparation ? '<details><summary>规划 prepare 用量（单独额度）</summary>' + ledgerHTML({ ledger: current.preparation }) + '</details>' : '') + (arr(current.questions).length?'<section class="projects-review"><h3>需要补充的关键要求</h3>'+itemList(current.questions)+'<p>请编辑目标补充答案，再生成计划。</p></section>':'') + '<details><summary>目标、范围与阶段详情</summary>' + contractHTML(current) + '</details>' + (current.delivery ? '<details><summary>交付记录</summary><dl>' + row('状态', current.delivery.status || '未核实') + row('交付哈希', current.delivery.hash || '未知') + row('契约修订', current.delivery.contractRevision ?? '未知') + row('验收manifest', current.delivery.manifestHash || '未知') + row('说明', current.delivery.summary || current.delivery.reason || '请查看变更并核对验收证据') + '</dl></details>' : '') + (adoptionIntent && adoptionIntent.status !== 'adopted' ? '<details open><summary>采用对账</summary><dl>' + row('状态', adoptionIntent.status === 'unknown' ? '结果待核查' : '正在对账') + row('原请求', adoptionIntent.requestId || '未知') + row('绑定修订', adoptionIntent.contractRevision ?? '未知') + row('最近错误', adoptionIntent.lastError || current.adoption?.message || '无') + '</dl><p>重新核对交付后会沿用原请求标识，无需生成新采用请求。</p></details>' : '');
     $('projects-plan-note').textContent = '生成计划会明确调用 Hermes prepare，规划使用单独额度；不会批准或启动目标。';
     // Budget inputs are drafts: polling must not reset user edits.
     if (!$('projects-extend-minutes').value) $('projects-extend-minutes').value = String((current.budget?.maxActiveMs || 3600000) / 60000);
@@ -168,11 +169,11 @@
 
   // A failed/uncertain write retains its UUID until method/url/body changes.
   async function write(url, body, options = {}) {
-    const { method = 'POST', status = 'projects-detail-status', success, urgent = false, isCurrent = () => true, successMessage = '操作已记录。', errorMessage, conflictMessage } = options;
+    const { method = 'POST', status = 'projects-detail-status', success, urgent = false, isCurrent = () => true, successMessage = '操作已记录。', errorMessage, conflictMessage, fixedRequestId = null } = options;
     const key = method + ' ' + url, fingerprint = JSON.stringify(body);
     if ((writing && !urgent) || activeWrites.has(key)) return;
     let attempt = pending.get(key);
-    if (!attempt || attempt.fingerprint !== fingerprint) { attempt = { fingerprint, requestId: crypto.randomUUID() }; pending.set(key, attempt); }
+    if (!attempt || attempt.fingerprint !== fingerprint || (fixedRequestId && attempt.requestId !== fixedRequestId)) { attempt = { fingerprint, requestId: fixedRequestId || crypto.randomUUID() }; pending.set(key, attempt); }
     const tell = (message, error = false) => { if (isCurrent()) notice(status, message, error); };
     activeWrites.add(key); writing = true; readVersion++; sync(); tell('正在处理…');
     let conflict = false, succeeded = false;
@@ -190,10 +191,10 @@
     await refresh();
     return succeeded;
   }
-  async function goalAction(action, extra = {}) {
+  async function goalAction(action, extra = {}, options = {}) {
     if (!current || (writing && action !== 'stop') || !hasRevision(current)) return;
     const pid = projectId, gid = current.id, version = detailVersion, sequence = ++actionVersion;
-    return write(endpoint(pid, gid) + '/' + action, { revision: current.revision, ...extra }, { urgent: action === 'stop', success(data) {
+    return write(endpoint(pid, gid) + '/' + action, { revision: current.revision, ...extra }, { urgent: action === 'stop', ...options, success(data) {
       if (pid === projectId && gid === selectedId && version === detailVersion && sequence === actionVersion) {
         replaceGoal(data.goal);
         if (action === 'preview') renderPreview(data.preview);
@@ -243,10 +244,10 @@
       const data = await request(endpoint(pid, gid) + '/delivery');
       if (version !== detailVersion || pid !== projectId || gid !== current?.id || revision !== current.revision) return;
       replaceGoal(data.goal);
-      const hash = current.delivery?.hash;
-      const safe = hasRevision(current) && !!hash && data.hash === hash && Array.isArray(data.changes) && Array.isArray(data.conflicts) && !data.conflicts.length;
-      if (safe) adoptReview = { ...reviewKey(), hash };
-      $('projects-adopt-content').innerHTML = '<p>' + (safe ? '核对以下增量后确认采用。' : '存在冲突、哈希不一致或证据不完整，不能采用。') + '</p><dl>' + row('交付版本', current.revision ?? '未知') + row('交付哈希', data.hash || '未知') + '</dl>' + arr(data.changes).map(change => '<article><h4>' + esc(typeof change === 'string' ? change : change.path || change.file || '变更') + '</h4><p>' + esc(change.status || change.type) + '</p>' + (change.diff || change.patch ? '<div class="projects-diff">' + esc(change.diff || change.patch) + '</div>' : '') + '</article>').join('') + (arr(data.conflicts).length ? '<h4>冲突</h4>' + itemList(data.conflicts) : '');
+      const hash = current.delivery?.hash, manifestHash = current.delivery?.manifestHash, contractRevision = current.delivery?.contractRevision;
+      const safe = hasRevision(current) && !!hash && !!manifestHash && Number.isInteger(contractRevision) && data.hash === hash && Array.isArray(data.changes) && Array.isArray(data.conflicts) && !data.conflicts.length;
+      if (safe) adoptReview = { ...reviewKey(), hash, manifestHash, contractRevision };
+      $('projects-adopt-content').innerHTML = '<p>' + (safe ? '核对以下增量后确认采用。' : '存在冲突、哈希不一致或证据不完整，不能采用。') + '</p><dl>' + row('交付版本', current.revision ?? '未知') + row('契约修订', contractRevision ?? '未知') + row('交付哈希', data.hash || '未知') + row('验收manifest', manifestHash || '未知') + '</dl>' + arr(data.changes).map(change => '<article><h4>' + esc(typeof change === 'string' ? change : change.path || change.file || '变更') + '</h4><p>' + esc(change.status || change.type) + '</p>' + (change.diff || change.patch ? '<div class="projects-diff">' + esc(change.diff || change.patch) + '</div>' : '') + '</article>').join('') + (arr(data.conflicts).length ? '<h4>冲突</h4>' + itemList(data.conflicts) : '');
       $('projects-adopt-panel').hidden = false; sync();
     } catch (error) { notice('projects-detail-status', error.message, true); }
   }
@@ -342,7 +343,7 @@
     for (const action of ['pause', 'resume', 'stop']) on('projects-' + action, 'click', () => { if (!$('projects-' + action).disabled) return goalAction(action); });
     on('projects-preview', 'click', () => goalAction('preview'));
     on('projects-review-adopt', 'click', reviewAdopt); on('projects-adopt-check', 'change', sync);
-    on('projects-adopt', 'click', async () => { if (!writing && sameReview(adoptReview) && adoptReview.hash === current.delivery?.hash && $('projects-adopt-check').checked) { if (await goalAction('adopt', { deliveryHash: adoptReview.hash })) invalidateReviews(); sync(); } });
+    on('projects-adopt', 'click', async () => { if (!writing && sameReview(adoptReview) && adoptReview.hash === current.delivery?.hash && adoptReview.manifestHash === current.delivery?.manifestHash && adoptReview.contractRevision === current.delivery?.contractRevision && $('projects-adopt-check').checked) { const fixedRequestId = current.adoptionIntent && current.adoptionIntent.status !== 'adopted' ? current.adoptionIntent.requestId : null; if (await goalAction('adopt', { deliveryHash: adoptReview.hash, manifestHash: adoptReview.manifestHash, contractRevision: adoptReview.contractRevision }, { fixedRequestId })) invalidateReviews(); sync(); } });
     on('projects-extend-form', 'submit', async event => {
       event.preventDefault(); if (!current || writing) return;
       try {

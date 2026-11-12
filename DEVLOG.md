@@ -112,3 +112,13 @@
 - 初始快照问题只从当前admission恢复，旧代次/其他admission/缺代次证据不能获得回应授权；损坏工作记录保留并只读展示，公开model标签脱敏。
 - 定向恢复/协议测试91/91通过；最终npm test 664通过，0失败/取消/跳过，63.085秒。证据docs/reviews/2026-11-12-native-recovery-validation.md。
 - 未调用真实模型、未修改或启用Hermes配置、未执行Windows重启；真实Gateway与已有会话工具加载仍留T-114/T-115。下一T-111。
+
+## 2026-11-12 — T-111 独立验收与采用对账
+
+- identity/session、阶段、最终与恢复验收统一记录验收前后manifest、冻结contractHash及变化文件；验收器改动业务文件时拒绝pass。
+- 严格identity在执行前要求主机返回绑定实际invocationId的observation/provider/account/model证明，缺少证明时writer=0；离线fake adapter通过显式测试身份夹具验证，没有放宽生产策略。
+- delivery绑定成果hash、manifestHash、contractHash与contractRevision；最终验收期间checkpoint漂移不签发，UI采用确认同时校验三项绑定。
+- adoption在源写入前持久化requestId、交付/manifest/修订和租约意图。代码审查又发现两个未覆盖窗口：目标已adopted且writer未释放，以及writer已释放但父租约未关闭；均先补RED后让legacy adoption对账接受“无writer或绑定unknown writer”，且仍要求原请求、hash和workspace证明。
+- waiting中的adoption intent会阻止edit/plan/stop等改写，避免清掉原对账链；只允许原请求继续采用。
+- 定向143/143通过；最终npm test 676/676通过，0失败/取消/跳过，97.348秒。证据docs/reviews/2026-11-12-independent-verification-validation.md。
+- 未调用真实模型、未修改/启用Hermes配置、未做真实OS崩溃或Windows重启；真实适配器严格身份接线和原会话闭环仍待T-114，下一T-112。

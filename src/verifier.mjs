@@ -16,6 +16,8 @@ const VERIFIER_PROMPT = ({ task, result }) => `你是一个独立的验收员。
 目标：${task.goal}
 验收标准：
 ${task.acceptance.map((a, i) => `${i + 1}. ${a}`).join("\n")}
+${task.contractHash ? `冻结契约哈希：${task.contractHash}` : ''}
+${task.manifestHash ? `验收前成果 manifest：${task.manifestHash}` : ''}
 
 # 执行者的说法
 状态：${result.status}

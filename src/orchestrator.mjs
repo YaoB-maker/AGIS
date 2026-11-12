@@ -7,6 +7,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 import { makeResult, renderTaskPrompt, TASK_STATUS } from "./contract.mjs";
 import { getAdapter } from "./adapters/registry.mjs";
 import { runMock } from "./adapters/mock.mjs";
@@ -23,7 +24,8 @@ import { sanitizeExecutionResult } from "./diagnostics.mjs";
  * @param {(task:object, result:object)=>void} [p.onTaskDone] 任务一有结论就回调
  */
 export async function executeAll({ tasks, adapter, concurrency = 2, log = () => {},
-  onTaskStart, onTaskDone, enforceBoundary = true, signal, adapterRunners = {} }) {
+  onTaskStart, onTaskDone, enforceBoundary = true, signal, adapterRunners = {},
+  resolveExecutionIdentity, requireExecutionIdentity = false }) {
   if (!Number.isInteger(concurrency) || concurrency < 1) throw new Error('concurrency 必须是正整数');
   const results = new Map();
   let cursor = 0;
@@ -53,10 +55,43 @@ export async function executeAll({ tasks, adapter, concurrency = 2, log = () => 
       const task = tasks[cursor++];
       if (signal?.aborted) { await finish(task, cancelled()); continue; }
       const adapterId = task.adapterId || adapter;
+      const invocationId=crypto.randomUUID();
+      let executionSource=Array.isArray(task.executionSource)&&task.executionSource.find(source=>
+        source?.adapterId===adapterId&&source.identityVerified===true
+        &&['modelId','providerId','accountId'].every(key=>typeof source[key]==='string'&&source[key]))||null;
+      let identityError=null;
+      if(!executionSource&&typeof resolveExecutionIdentity==='function'){
+        try{
+          const proof=await resolveExecutionIdentity(adapterId,{invocationId,taskId:task.id,cwd:task.cwd},signal);
+          if(proof?.adapterId===adapterId&&proof.identityVerified===true&&proof.source==='host_bound_native'
+            &&proof.invocationId===invocationId
+            &&['observationId','modelId','providerId','accountId'].every(key=>typeof proof[key]==='string'&&proof[key])){
+            executionSource={
+              candidateId:`host:${proof.observationId}`,adapterId,providerId:proof.providerId,
+              accountId:proof.accountId,modelId:proof.modelId,identityVerified:true,
+            };
+          }else identityError='主机未返回与本次调用绑定的可信执行身份';
+        }catch(error){
+          identityError=signal?.aborted?'执行已取消':`读取主机执行身份失败：${error?.message||error}`;
+        }
+      }
+      if(executionSource)task.executionSource=[executionSource];
       task.status = TASK_STATUS.RUNNING;
       task.adapterId = adapterId;
       await onTaskStart?.(task);
       if (signal?.aborted) { await finish(task, cancelled()); continue; }
+      if(requireExecutionIdentity&&!executionSource){
+        await finish(task,makeResult({
+          status:TASK_STATUS.FAILED,
+          summary:identityError||'严格验收模式缺少主机绑定的执行身份，已在启动执行器前阻断',
+          failure:{
+            blockedAt:identityError||'执行身份未验证',
+            changed:'未启动执行器，未产生业务改动',
+            nextApproach:'由主机解析本次调用的可信身份，或由用户明确选择带主机复核的独立会话模式',
+          },
+        }));
+        continue;
+      }
       log(`▶ 开始 ${task.id}（${task.title}）→ ${adapterId}`);
       let before, after, boundaryError, res;
       if (enforceBoundary && adapterId !== 'mock') {
@@ -70,8 +105,8 @@ export async function executeAll({ tasks, adapter, concurrency = 2, log = () => 
           const custom = adapterRunners[adapterId];
           const run = typeof custom === 'function' ? custom : custom?.run;
           res = run
-            ? await run({ prompt: renderTaskPrompt(task), cwd: task.cwd, timeoutMs: task.budgetMs, signal })
-            : await getAdapter(adapterId).run({ prompt: renderTaskPrompt(task), cwd: task.cwd, timeoutMs: task.budgetMs, signal });
+            ? await run({ prompt: renderTaskPrompt(task), cwd: task.cwd, timeoutMs: task.budgetMs, signal, invocationId, executionSource })
+            : await getAdapter(adapterId).run({ prompt: renderTaskPrompt(task), cwd: task.cwd, timeoutMs: task.budgetMs, signal, invocationId, executionSource });
         }
       } catch (e) {
         res = { ok: false, text: '', error: `执行器异常：${e?.message || e}`, cancelled: signal?.aborted || e?.name === 'AbortError' };

@@ -34,6 +34,16 @@ test('clients share one registry and different controllers cannot concurrently h
   a.settleWriter(first,{confirmed:true});const next=await second;b.settleWriter(next,{confirmed:true});
   a.finishParent(pa);b.finishParent(pb);
 });
+
+test('legacy adoption reconciliation requires the original request and durable settlement proof',async t=>{
+  const f=fixture(t),first=f.open(),parent=first.openParent({workId:'legacy-adopt:goal:1',workspaceRoot:f.cwd,kind:'legacy_adoption'});
+  first.tryAcquireWriter(parent,{workId:'legacy-adopt:goal:1:write'});first.close();
+  const reopened=f.open(),state=reopened.snapshot();
+  assert.equal(state.writer.state,'execution_unknown');assert.equal(state.parents['legacy-adopt:goal:1'].status,'execution_unknown');
+  assert.throws(()=>reopened.reconcileLegacyAdoption({workId:'legacy-adopt:goal:1',requestId:'wrong',workspaceRoot:f.cwd,proof:{status:'adopted',requestId:'right',hash:'h'}}),e=>e.code==='invalid_recovery_proof');
+  reopened.reconcileLegacyAdoption({workId:'legacy-adopt:goal:1',requestId:'right',workspaceRoot:f.cwd,proof:{status:'adopted',requestId:'right',hash:'h'}});
+  assert.equal(reopened.busy(),false);assert.equal(reopened.snapshot().parents['legacy-adopt:goal:1'].reconciliation.requestId,'right');
+});
 test('stopping parent aborts children, denies new children and waits for actual exit',async t=>{
   const f=fixture(t),leases=f.open(),parent=leases.openParent({workId:'p',workspaceRoot:f.cwd});
   leases.addChild(parent,'batch1');const writer=await leases.acquireWriter(parent,{workId:'child'});

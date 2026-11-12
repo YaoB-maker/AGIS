@@ -11,7 +11,7 @@ import vm from 'node:vm';
 
 const base = new URL('../src/web/', import.meta.url);
 const project = { id: 'p/1', name: '演示项目', root: 'C:/demo', status: 'active' };
-const goal = (extra = {}) => ({ id: 'g/1', projectId: 'p/1', revision: 3, goal: '完成页面', acceptance: ['检查通过'], allowedPaths: ['src/'], adapters: ['codex'], budget: { maxActiveMs: 3600000, maxCalls: 20 }, permissions: { commit: false, push: false, deploy: false, paidServices: false, install: false }, status: 'planned', stages: [{ id: 's1', title: '实现', goal: '实现页面', acceptance: ['检查通过'], allowedPaths: ['src/'], adapterId: 'codex' }], approval: null, ledger: { calls: 2, activeMs: 12000 }, delivery: { hash: 'hash-1' }, ...extra });
+const goal = (extra = {}) => ({ id: 'g/1', projectId: 'p/1', revision: 3, goal: '完成页面', acceptance: ['检查通过'], allowedPaths: ['src/'], adapters: ['codex'], budget: { maxActiveMs: 3600000, maxCalls: 20 }, permissions: { commit: false, push: false, deploy: false, paidServices: false, install: false }, status: 'planned', stages: [{ id: 's1', title: '实现', goal: '实现页面', acceptance: ['检查通过'], allowedPaths: ['src/'], adapterId: 'codex' }], approval: null, ledger: { calls: 2, activeMs: 12000 }, delivery: { hash: 'hash-1', manifestHash: 'manifest-1', contractRevision: 3 }, ...extra });
 const unescape = value => value.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 
 async function artifacts() {
@@ -142,7 +142,7 @@ test('采用先 GET delivery 确认差异；hash/revision 锁定且不自动采�
   const b = await browser(); await b.open(); await b.click('projects-review-adopt');
   assert.equal(b.writes().length, 0); assert.ok(b.calls.some(c => c.url.endsWith('/delivery'))); assert.match(b.get('projects-adopt-content').innerHTML, /src\/a.js|hello/);
   b.get('projects-adopt-check').checked = true; await b.click('projects-adopt');
-  assert.deepEqual(b.writes()[0], { url: '/api/projects/p%2F1/goals/g%2F1/adopt', method: 'POST', body: { revision: 3, deliveryHash: 'hash-1', requestId: 'uuid-1' } });
+  assert.deepEqual(b.writes()[0], { url: '/api/projects/p%2F1/goals/g%2F1/adopt', method: 'POST', body: { revision: 3, deliveryHash: 'hash-1', manifestHash: 'manifest-1', contractRevision: 3, requestId: 'uuid-1' } });
 });
 
 test('交付冲突或 hash 不符禁止采用，刷新改变 revision 使确认失效', async () => {
@@ -196,6 +196,14 @@ test('批准和采用响应丢失保留确认区，重试使用原 requestId', a
     await b.click(action); assert.equal(b.get('projects-' + kind + '-panel').hidden, false); assert.equal(b.get('projects-' + kind + '-check').checked, true);
     await b.click(action); assert.equal(b.writes().length, 2); assert.equal(b.writes()[0].body.requestId, b.writes()[1].body.requestId);
   }
+});
+
+test('刷新后的未对账采用沿用持久化原 requestId，不生成重复采用请求', async () => {
+  const pending = goal({ status: 'delivered', adoptionIntent: { status: 'unknown', requestId: 'original-adoption-request', contractRevision: 3 } });
+  const b = await browser(pending); await b.open();
+  assert.match(b.get('projects-detail-content').innerHTML, /采用对账|original-adoption-request/);
+  await b.click('projects-review-adopt'); b.get('projects-adopt-check').checked = true; await b.click('projects-adopt');
+  assert.equal(b.writes().length, 1); assert.equal(b.writes()[0].body.requestId, 'original-adoption-request');
 });
 
 test('详情 goal.projectId 必须匹配，不能覆盖当前项目数据', async () => {

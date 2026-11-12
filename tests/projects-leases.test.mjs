@@ -13,7 +13,7 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));
 async function fixture(t,options={}){
  const home=fs.mkdtempSync(path.join(os.tmpdir(),'agis-project-leases-')),cwd=path.join(home,'control');fs.mkdirSync(cwd);const leases=getExecutionLeases(cwd),managers=[];
  const stages=[{id:'s1',title:'fixture stage',goal:'Implement the approved fixture stage',allowedPaths:['out.txt'],acceptance:['fixture'],adapterId:'claude',dependsOn:[]}];
- const config={cwd,workspaceHome:path.join(cwd,'workspaces'),workspaceProvider:{validateProjectRoot:r=>fs.realpathSync(r),createWorkspace:({directory})=>{fs.mkdirSync(directory,{recursive:true});return {root:directory,baseline:{}};},inspectWorkspace:()=>({hash:'fixture',changes:[],conflicts:[]}),adoptWorkspace:()=>({status:'adopted'})},runPlanner:async()=>({stages}),runStage:async()=>({passed:true}),runFinal:async()=>({verdict:'pass'}),...options};
+ const config={cwd,workspaceHome:path.join(cwd,'workspaces'),workspaceProvider:{validateProjectRoot:r=>fs.realpathSync(r),createWorkspace:({directory})=>{fs.mkdirSync(directory,{recursive:true});return {root:directory,baseline:{}};},inspectWorkspace:()=>({hash:'fixture',changes:[],conflicts:[]}),adoptWorkspace:()=>({status:'adopted'})},runPlanner:async()=>({stages}),runStage:async()=>({passed:true}),runFinal:async()=>({verdict:'pass',manifestHash:'f'.repeat(64)}),...options};
  const open=(options={})=>{const m=createProjectManager({...config,...options});managers.push(m);return m;};
  const goal=m=>{const root=path.join(home,'source-'+managers.length+'-'+Math.random());fs.mkdirSync(root);const p=m.register({root,name:'fixture',requestId:root});const g=m.createGoal(p.id,{goal:'Implement the explicitly approved fixture only',allowedPaths:['out.txt'],acceptance:['fixture'],adapters:['claude'],requestId:'goal',budget:{maxCalls:10,maxActiveMs:10000}});return {p,g};};
  t.after(async()=>{await Promise.all(managers.map(m=>m.close()));leases.close();fs.rmSync(home,{recursive:true,force:true});});
@@ -103,7 +103,7 @@ test('adoption refuses another active writer before touching the source',async t
  for(let i=0;i<100&&m.getGoal(p.id,g.id).status!=='delivered';i++)await wait(10);
  current=m.getGoal(p.id,g.id);assert.equal(current.status,'delivered');
  const parent=f.leases.openParent({workId:'external',workspaceRoot:f.cwd}),writer=await f.leases.acquireWriter(parent,{workId:'external-write'});
- const input={revision:current.revision,deliveryHash:current.delivery.hash,requestId:'adopt'};
+ const input={revision:current.revision,deliveryHash:current.delivery.hash,manifestHash:current.delivery.manifestHash,contractRevision:current.delivery.contractRevision,requestId:'adopt'};
  try{assert.throws(()=>m.adopt(p.id,g.id,input),e=>e.code==='lease_busy'||e.reason==='lease_busy');}finally{f.leases.settleWriter(writer,{confirmed:true});f.leases.finishParent(parent);}
  assert.equal(m.adopt(p.id,g.id,input).goal.status,'adopted');assert.equal(f.leases.busy(),false);
 });

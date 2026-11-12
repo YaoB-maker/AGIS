@@ -14,6 +14,11 @@ import { ADAPTERS } from '../src/adapters/registry.mjs';
 // Backend review regressions only: every model/adapter entry is a local stub.
 // Scope: this test file. No UI, desktop, production edits or paid calls.
 const changed = /附件.*(?:快照|变更)/;
+const resolveExecutionIdentity = async (adapterId, { invocationId }) => ({
+  adapterId, identityVerified: true, source: 'host_bound_native', invocationId,
+  observationId: `local:${invocationId}`, modelId: 'local-test-model',
+  providerId: 'local-test-provider', accountId: 'local-test-account',
+});
 
 function workspace(t) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agis-uploads-review-'));
@@ -169,6 +174,7 @@ for (const phase of ['before-execution', 'after-execution', 'after-verification'
     });
     await assert.rejects(runPipeline({
       cwd, goal: task(cwd).goal, adapter: writer, verifierAdapter: reviewer,
+      resolveExecutionIdentity,
       taskPlan: [task(cwd, writer)], attachments: [original.id], attachmentSnapshot: [original],
       emit: event => {
         if (event.runId) runId = event.runId;

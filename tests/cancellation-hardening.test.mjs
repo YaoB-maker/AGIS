@@ -11,6 +11,11 @@ import { makeTask } from '../src/contract.mjs';
 
 const spec = { id:'t1', title:'取消测试', goal:'创建可验证文件并保留取消时的所有现场证据', acceptance:['文件存在'], allowedPaths:['done.txt'] };
 const output = {ok:true,text:JSON.stringify({status:'ok',summary:'完成',evidence:{changedFiles:['done.txt'],commands:[]}})};
+const resolveExecutionIdentity=async(adapterId,{invocationId})=>({
+  adapterId,identityVerified:true,source:'host_bound_native',invocationId,
+  observationId:`local:${invocationId}`,modelId:'local-test-model',
+  providerId:'local-test-provider',accountId:'local-test-account',
+});
 function fixture(t) {
   const cwd=fs.mkdtempSync(path.join(os.tmpdir(),'agis-cancel-'));
   const ids=[];
@@ -44,7 +49,7 @@ test('pipeline persists every planned task before dispatch and finalizes cancell
     fs.writeFileSync(path.join(f.cwd,'done.txt'),'partial');c.abort();return {...output,ok:false,cancelled:true};
   });
   const reviewer=f.add('cancel-pipeline-review',async()=>{reviews++;return {ok:true,text:'{"verdict":"pass"}'};});
-  await assert.rejects(runPipeline({goal:spec.goal,cwd:f.cwd,adapter,verifierAdapter:reviewer,signal:c.signal,concurrency:1,taskPlan:['t1','t2'].map(id=>({...spec,id,allowedPaths:[id === 't1' ? 'done.txt' : 'other.txt'],adapterId:adapter}))}),{name:'AbortError'});
+  await assert.rejects(runPipeline({goal:spec.goal,cwd:f.cwd,adapter,verifierAdapter:reviewer,signal:c.signal,concurrency:1,resolveExecutionIdentity,taskPlan:['t1','t2'].map(id=>({...spec,id,allowedPaths:[id === 't1' ? 'done.txt' : 'other.txt'],adapterId:adapter}))}),{name:'AbortError'});
   assert.equal(calls,1);assert.equal(reviews,0);
   assert.equal(fs.readFileSync(path.join(f.cwd,'done.txt'),'utf8'),'partial');
   const dir=path.join(f.cwd,'runs',fs.readdirSync(path.join(f.cwd,'runs'))[0]);
@@ -63,7 +68,7 @@ test('cancellation during verification preserves execution evidence and skips al
   const f=fixture(t),c=new AbortController();let writes=0,reviews=0;
   const adapter=f.add('cancel-verify-worker',async()=>{writes++;return output;});
   const reviewer=f.add('cancel-in-review',async({signal})=>{reviews++;assert.equal(signal,c.signal);c.abort();return {ok:true,text:'{"verdict":"pass"}'};});
-  await assert.rejects(runPipeline({goal:spec.goal,cwd:f.cwd,adapter,signal:c.signal,verifierAdapter:reviewer,taskPlan:[{...spec,adapterId:adapter}]}),{name:'AbortError'});
+  await assert.rejects(runPipeline({goal:spec.goal,cwd:f.cwd,adapter,signal:c.signal,verifierAdapter:reviewer,resolveExecutionIdentity,taskPlan:[{...spec,adapterId:adapter}]}),{name:'AbortError'});
   const dir=path.join(f.cwd,'runs',fs.readdirSync(path.join(f.cwd,'runs'))[0]);
   const result=JSON.parse(fs.readFileSync(path.join(dir,'tasks','t1.result.json')));
   assert.equal(writes,1);assert.equal(reviews,1);assert.equal(result.status,'cancelled');
@@ -91,7 +96,7 @@ test('all retry contracts exist before any retry starts',async t=>{
     }
     return {...output,text:'{"status":"failed","summary":"失败"}'};
   });
-  const r=await runPipeline({goal:spec.goal,cwd:f.cwd,adapter,concurrency:1,taskPlan:['t1','t2'].map(id=>({...spec,id,allowedPaths:[id+'.txt'],adapterId:adapter}))});
+  const r=await runPipeline({goal:spec.goal,cwd:f.cwd,adapter,concurrency:1,resolveExecutionIdentity,taskPlan:['t1','t2'].map(id=>({...spec,id,allowedPaths:[id+'.txt'],adapterId:adapter}))});
   assert.equal(retries,1);assert.equal(r.tasks.length,4);
 });
 
@@ -99,7 +104,7 @@ test('boundary violations cannot be rescued by pass verification',async t=>{
   const f=fixture(t);let reviewed=0;
   const adapter=f.add('cancel-outside-writer',async()=>{fs.writeFileSync(path.join(f.cwd,'outside.txt'),'outside');return output;});
   const reviewer=f.add('cancel-outside-review',async()=>{reviewed++;return {ok:true,text:'{"verdict":"pass"}'};});
-  const r=await runPipeline({goal:spec.goal,cwd:f.cwd,adapter,verifierAdapter:reviewer,taskPlan:[{...spec,adapterId:adapter}]});
+  const r=await runPipeline({goal:spec.goal,cwd:f.cwd,adapter,verifierAdapter:reviewer,resolveExecutionIdentity,taskPlan:[{...spec,adapterId:adapter}]});
   assert.equal(r.tasks[0].status,'failed');assert.equal(r.verdicts.get('t1').verdict,'fail');
   assert.ok(r.results.get('t1').result.boundaryViolation.includes('outside.txt'));
 });
@@ -131,7 +136,7 @@ test('concurrent cancellation waits for every active worker and never starts que
 test('cancelled execution saves full raw stdout and stderr without rolling back files',async t=>{
   const f=fixture(t),c=new AbortController(),text='partial evidence '.repeat(1000);
   const adapter=f.add('cancel-evidence-worker',async()=>{c.abort();return {ok:false,cancelled:true,text,raw:{stderr:'partial diagnostics'},error:'已取消'};});
-  await assert.rejects(runPipeline({goal:spec.goal,cwd:f.cwd,adapter,signal:c.signal,taskPlan:[{...spec,adapterId:adapter}]}),{name:'AbortError'});
+  await assert.rejects(runPipeline({goal:spec.goal,cwd:f.cwd,adapter,signal:c.signal,resolveExecutionIdentity,taskPlan:[{...spec,adapterId:adapter}]}),{name:'AbortError'});
   const dir=path.join(f.cwd,'runs',fs.readdirSync(path.join(f.cwd,'runs'))[0]);
   assert.equal(fs.readFileSync(path.join(dir,'t1.raw.txt'),'utf8'),text);
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'tasks','t1.result.json'))).execution.raw.stderr,'partial diagnostics');
@@ -141,7 +146,7 @@ test('successful verified retry closes metadata as ok while keeping original fai
   const f=fixture(t);
   const adapter=f.add('cancel-retry-success',async({prompt})=>prompt.includes('任务 ID：t1-r1') ? output : {...output,text:'{"status":"failed","summary":"失败"}'});
   const reviewer=f.add('cancel-retry-success-review',async()=>({ok:true,text:'{"verdict":"pass","reason":"核查通过"}'}));
-  const r=await runPipeline({goal:spec.goal,cwd:f.cwd,adapter,verifierAdapter:reviewer,taskPlan:[{...spec,adapterId:adapter}]});
+  const r=await runPipeline({goal:spec.goal,cwd:f.cwd,adapter,verifierAdapter:reviewer,resolveExecutionIdentity,taskPlan:[{...spec,adapterId:adapter}]});
   assert.equal(r.tasks[0].status,'failed');assert.equal(r.tasks[1].status,'ok');
   assert.equal(JSON.parse(fs.readFileSync(path.join(r.runCtx.dir,'meta.json'))).status,'ok');
 });

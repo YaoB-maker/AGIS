@@ -50,7 +50,7 @@ export function createProjectManager({cwd=process.cwd(),workspaceProvider=worksp
  function save(g){if(g.readOnly)throw fault('损坏目标只读，保留原记录','corrupt_state');g.updatedAt=timestamp();saveRecord(path.join(home,g.projectId,'goals',g.id+'.json'),g);}
  function publicGoal(g){const value=copy(g);delete value.requests;delete value.context;if(g.approval)try{if(g.approval.hash!==approvalHash(project(g.projectId),g)){value.approval.status='revoked';value.approvalValid=false;}}catch{value.approval.status='revoked';value.approvalValid=false;}return value;}
  function revision(g,input){if(input.revision!==g.revision)throw fault('目标版本已变化，请刷新后重新确认','stale_revision');}
- function usable(g,{allowUnknown=false}={}){if(closed)throw fault('服务已关闭','service_closed');if(g.readOnly)throw fault('目标记录损坏，保留原文件','corrupt_state');if(g.executionUnknown&&!allowUnknown)throw fault('旧执行尚未确认停止','execution_unknown');}
+ function usable(g,{allowUnknown=false,allowAdoptionPending=false}={}){if(closed)throw fault('服务已关闭','service_closed');if(g.readOnly)throw fault('目标记录损坏，保留原文件','corrupt_state');if(g.executionUnknown&&!allowUnknown)throw fault('旧执行尚未确认停止','execution_unknown');if(g.adoptionIntent&&g.adoptionIntent.status!=='adopted'&&!allowAdoptionPending)throw fault('采用结果尚未完成对账，请先沿用原请求核查','adoption_unknown');}
  function memo(g,action,input){if(typeof input?.requestId!=='string'||!input.requestId.trim()||input.requestId.length>150)throw fault('需要有效请求标识','invalid_request',400);const key=action+':'+input.requestId,fp=digest({...input,requestId:undefined});const existing=g.requests[key];if(existing&&existing.fingerprint!==fp)throw fault('请求标识已用于不同操作参数','request_conflict');return {key,fp,existing};}
  function remember(g,m){g.requests[m.key]={fingerprint:m.fp,at:timestamp()};save(g);}
  function rules(p){let raw=null;try{const file=unlinked(path.join(p.root,'AGENTS.md'));if(fs.existsSync(file)){if(fs.statSync(file).size>262144)throw fault('项目规则超限','rules_unavailable');raw=fs.readFileSync(file,'utf8');}}catch{throw fault('项目规则无法核验','rules_unavailable');}return {policy:policySnapshot(),projectRulesHash:digest(raw),configurationHash:digest(settingsEnv(p.configurationRoot||p.root))};}
@@ -102,6 +102,73 @@ export function createProjectManager({cwd=process.cwd(),workspaceProvider=worksp
  }
  function changedWorkspace(g){return workspaceProvider.inspectWorkspace(g.workspace);}
  function safeCheckpoint(g){const state=changedWorkspace(g);return state.hash;}
+ function deliveryBinding(g){
+  const d=g.delivery;
+  if(!d||d.status!=='verified'||typeof d.hash!=='string'||!d.hash)throw fault('交付缺少可采用的成果哈希','unbound_delivery');
+  if(!Number.isSafeInteger(d.contractRevision)||d.contractRevision!==g.revision)throw fault('交付未绑定当前契约修订','unbound_delivery');
+  if(typeof d.manifestHash!=='string'||!/^[a-f0-9]{64}$/.test(d.manifestHash))throw fault('交付未绑定独立验收manifest','unbound_delivery');
+  return {deliveryHash:d.hash,manifestHash:d.manifestHash,contractRevision:d.contractRevision};
+ }
+ function adoptionInput(g,input,m){
+  const binding=deliveryBinding(g);
+  if(input.deliveryHash!==binding.deliveryHash)throw fault('确认的交付版本已过期','stale_delivery');
+  if(input.manifestHash!==binding.manifestHash)throw fault('确认的验收manifest已过期','stale_manifest');
+  if(input.contractRevision!==binding.contractRevision)throw fault('确认的契约修订已过期','stale_contract');
+  let intent=g.adoptionIntent;
+  if(intent&&intent.status!=='adopted'){
+   if(intent.requestId!==input.requestId)throw fault('上一采用请求尚未对账，请沿用原requestId重试','adoption_unknown');
+   if(intent.deliveryHash!==binding.deliveryHash||intent.manifestHash!==binding.manifestHash||intent.contractRevision!==binding.contractRevision)throw fault('原采用请求绑定的交付、manifest或契约修订不一致','request_conflict');
+   return {binding,intent,reused:true};
+  }
+  const id=crypto.randomUUID();
+  return {binding,intent:{id,leaseWorkId:'legacy-adopt:'+g.id+':'+id,requestId:input.requestId,deliveryHash:binding.deliveryHash,manifestHash:binding.manifestHash,contractRevision:binding.contractRevision,requestKey:m.key,fingerprint:m.fp,status:'prepared',attempts:0,createdAt:timestamp()},reused:false};
+ }
+ function completeAdoption(g,intent,result){
+  if(result?.status!=='adopted')throw fault('底层采用未返回已采用终态','adoption_unknown');
+  if(result.requestId&&result.requestId!==intent.requestId)throw fault('底层采用的requestId与持久意图不一致','adoption_unknown');
+  if(result.hash&&result.hash!==intent.deliveryHash)throw fault('底层采用的成果哈希与交付不一致','adoption_unknown');
+  const finishedAt=timestamp();
+  const adoption={...copy(result),status:'adopted',requestId:intent.requestId,deliveryHash:intent.deliveryHash,manifestHash:intent.manifestHash,contractRevision:intent.contractRevision};
+  g.adoption=adoption;g.adoptionIntent={...intent,status:'adopted',finishedAt,lastError:null};g.status='adopted';g.reason=null;g.needsUser=false;
+  g.requests[intent.requestKey]={fingerprint:intent.fingerprint,at:finishedAt};save(g);return adoption;
+ }
+ function unknownAdoption(g,intent,error){
+  const checkedAt=timestamp(),message=String(error?.message||error||'采用结果无法确认').slice(0,2000);
+  g.adoption={status:'unknown',reason:'adoption_unknown',requestId:intent.requestId,deliveryHash:intent.deliveryHash,manifestHash:intent.manifestHash,contractRevision:intent.contractRevision,message};
+  g.adoptionIntent={...intent,status:'unknown',checkedAt,lastError:message};g.status='delivered';g.reason='adoption_unknown';g.needsUser=true;save(g);
+ }
+ function executeAdoption(g,intent){
+  const p=project(g.projectId),leaseWorkId=intent.leaseWorkId||'legacy-adopt:'+g.id+':'+intent.id,parent=leases.openParent({workId:leaseWorkId,workspaceRoot:p.root,kind:'legacy_adoption'});let writer;
+  try{
+   writer=leases.tryAcquireWriter(parent,{workId:leaseWorkId+':write'});
+   const applying={...intent,leaseWorkId,status:'applying',attempts:(intent.attempts||0)+1,lastAttemptAt:timestamp()};
+   g.adoptionIntent=applying;g.status='delivered';g.reason='adoption_pending';g.needsUser=true;save(g);
+   try{return completeAdoption(g,applying,workspaceProvider.adoptWorkspace({workspace:g.workspace,expectedHash:intent.deliveryHash,requestId:intent.requestId}));}
+   catch(error){unknownAdoption(g,applying,error);throw error;}
+  }finally{if(writer)leases.settleWriter(writer,{confirmed:true});leases.finishParent(parent);}
+ }
+ function resumeAdoption(g,intent){
+  const leaseWorkId=intent.leaseWorkId||'legacy-adopt:'+g.id+':'+intent.id,state=leases.snapshot(),record=state.parents[leaseWorkId];
+  if(record?.kind!=='legacy_adoption'||record.status!=='execution_unknown'||state.writer?.parentId!==leaseWorkId||state.writer.state!=='execution_unknown')return executeAdoption(g,{...intent,leaseWorkId});
+  const applying={...intent,leaseWorkId,status:'applying',attempts:(intent.attempts||0)+1,lastAttemptAt:timestamp()};
+  g.adoptionIntent=applying;g.status='delivered';g.reason='adoption_pending';g.needsUser=true;save(g);
+  try{
+   const result=workspaceProvider.adoptWorkspace({workspace:g.workspace,expectedHash:intent.deliveryHash,requestId:intent.requestId});
+   if(result?.status!=='adopted'||result.requestId!==intent.requestId||result.hash!==intent.deliveryHash)throw fault('采用日志未返回与原意图一致的完成回执','adoption_unknown');
+   leases.reconcileLegacyAdoption({workId:leaseWorkId,requestId:intent.requestId,workspaceRoot:project(g.projectId).root,proof:result});
+   return completeAdoption(g,applying,result);
+  }catch(error){unknownAdoption(g,applying,error);throw error;}
+ }
+ function reconcileCompletedAdoptionLease(g){
+  const intent=g.adoptionIntent;if(intent?.status!=='adopted')return false;
+  const leaseWorkId=intent.leaseWorkId||'legacy-adopt:'+g.id+':'+intent.id,state=leases.snapshot(),record=state.parents[leaseWorkId];
+  if(record?.kind!=='legacy_adoption'||record.status!=='execution_unknown'||(state.writer&&(state.writer.parentId!==leaseWorkId||state.writer.state!=='execution_unknown')))return false;
+  try{
+   leases.reconcileLegacyAdoption({workId:leaseWorkId,requestId:intent.requestId,workspaceRoot:project(g.projectId).root,proof:g.adoption});
+   const reconciledAt=timestamp();g.adoption={...g.adoption,leaseReconciledAt:reconciledAt};g.adoptionIntent={...intent,leaseReconciledAt:reconciledAt};save(g);
+  }catch(error){g.reason='adoption_lease_unknown';g.needsUser=true;g.adoptionRecoveryError=String(error?.message||error).slice(0,2000);save(g);}
+  return true;
+ }
  function pauseState(g,reason,needsUser=true){g.status='paused';g.reason=g.executionUnknown?'execution_unknown':reason;g.needsUser=g.executionUnknown||needsUser;g.pendingReason=null;save(g);}
  function queue(){if(tickScheduled||closed)return;tickScheduled=true;queueMicrotask(()=>{tickScheduled=false;pump();});}
  function pump(){if(closed||registry.paused)return;const usedProjects=new Set([...running.keys()].map(id=>goals.get(id)?.projectId));if(legacyBusy())usedProjects.add('default');
@@ -132,10 +199,12 @@ export function createProjectManager({cwd=process.cwd(),workspaceProvider=worksp
     if(signal.aborted)signal.throwIfAborted();g.status='queued';g.reason=null;save(g);return;
    }
    if(!g.stages.length||!g.stages.every(s=>g.stageStates[s.id]?.status==='passed'))throw fault('阶段计划存在未满足依赖','invalid_plan');
-   g.phase='final_verification';save(g);const verdict=await context(g,'final',combined,()=>runFinal({project:copy(p),goal:publicGoal(g),signal:combined}));combined.throwIfAborted();if(g.pendingReason)throw fault('预算已耗尽',g.pendingReason);
+   g.phase='final_verification';const finalCheckpoint=safeCheckpoint(g);save(g);const verdict=await context(g,'final',combined,()=>runFinal({project:copy(p),goal:publicGoal(g),signal:combined}));combined.throwIfAborted();if(g.pendingReason)throw fault('预算已耗尽',g.pendingReason);
    if(verdict?.verdict!=='pass')throw fault('整体目标未通过独立验收','final_verification_failed');
-   const inspected=changedWorkspace(g);if(inspected.changes.some(c=>!isWithin(c.path,g.allowedPaths)))throw fault('交付范围超出授权','scope_violation');
-   g.delivery={status:'verified',summary:verdict.reason,hash:inspected.hash,changes:inspected.changes,verdict,createdAt:timestamp(),knownLimitations:[],preview:g.preview||null};g.checkpointHash=inspected.hash;g.status='delivered';g.reason=null;g.needsUser=true;g.phase='delivered';save(g);
+   const inspected=changedWorkspace(g);if(inspected.hash!==finalCheckpoint)throw fault('最终验收期间工作区发生变化','workspace_changed');if(inspected.changes.some(c=>!isWithin(c.path,g.allowedPaths)))throw fault('交付范围超出授权','scope_violation');
+   const manifestHash=verdict.manifestHash||verdict.evidence?.manifestHash;if(typeof manifestHash!=='string'||!/^[a-f0-9]{64}$/.test(manifestHash))throw fault('最终验收未签发可核验的成果manifest','verification_manifest_missing');
+   const contractHash=verdict.contractHash||verdict.evidence?.contractHash||null;
+   g.delivery={status:'verified',summary:verdict.reason,hash:inspected.hash,contractRevision:g.revision,manifestHash,contractHash,changes:inspected.changes,verdict,createdAt:timestamp(),knownLimitations:[],preview:g.preview||null};g.checkpointHash=inspected.hash;g.status='delivered';g.reason=null;g.needsUser=true;g.phase='delivered';save(g);
   }catch(e){
    const requested=g.requestedStop;if(g.executionUnknown){pauseState(g,'execution_unknown');}
    else if(requested==='stop'){g.status='stopped';g.reason='user_stopped';g.needsUser=false;g.requestedStop=null;save(g);}
@@ -147,6 +216,12 @@ export function createProjectManager({cwd=process.cwd(),workspaceProvider=worksp
  function recover(){for(const g of goals.values()){
   if(g.readOnly)continue;
   for(const ledger of [g.ledger,g.preparation]){if(!ledger)continue;for(const r of ledger.reservations||[])if(r.status==='reserved'){ledger.reservedMs=Math.max(0,ledger.reservedMs-r.maxMs);ledger.activeMs+=r.maxMs;r.status='charged_after_restart';}}
+  if(reconcileCompletedAdoptionLease(g))continue;
+  if(g.adoptionIntent&&g.adoptionIntent.status!=='adopted'){
+   const intent=g.adoptionIntent;
+   try{resumeAdoption(g,intent);}catch(error){if(g.adoptionIntent?.status!=='unknown')unknownAdoption(g,intent,error);}
+   continue;
+  }
   const leaseState=leases.snapshot(),prefix='legacy:'+g.id;
   const unsettled=Object.values(leaseState.parents).find(p=>(p.workId===g.executionLeaseWorkId||p.workId===prefix||p.workId.startsWith(prefix+':'))&&(!['completed','stopped'].includes(p.status)||leaseState.writer?.parentId===p.workId));
   const requested=g.requestedStop||(g.status==='stopping'?'stop':g.status==='pausing'?'pause':null);
@@ -188,11 +263,11 @@ export function createProjectManager({cwd=process.cwd(),workspaceProvider=worksp
    if(input.adapters){next.adapters=stringList(input.adapters,'执行器');if(next.adapters.some(a=>!['claude','codex','qoder','dsh'].includes(a)))throw fault('使用了未接入执行器','invalid_adapter');if(!next.adapters.includes(next.verifierAdapter))next.verifierAdapter=next.adapters[0];}
    if(input.permissions){if(typeof input.permissions!=='object'||Array.isArray(input.permissions)||Object.entries(input.permissions).some(([k,v])=>!permissionNames.includes(k)||typeof v!=='boolean'))throw fault('权限必须明确为布尔值','invalid_permissions');next.permissions={...next.permissions,...input.permissions};}
    next.stages=[];next.preview=null;if(input.stages)stagePlan(next,{stages:input.stages,preview:input.preview});
-   next.revision++;next.approval=null;next.status=next.stages.length?'planned':'draft';next.reason=null;next.needsUser=true;next.delivery=null;next.stageStates={};next.checkpointHash=safeCheckpoint(g);next.recoveryPending=null;
+   next.revision++;next.approval=null;next.status=next.stages.length?'planned':'draft';next.reason=null;next.needsUser=true;next.delivery=null;next.adoption=null;next.adoptionIntent=null;next.stageStates={};next.checkpointHash=safeCheckpoint(g);next.recoveryPending=null;
    saveRecord(path.join(home,pid,'versions',id+'-'+g.revision+'.json'),{at:timestamp(),contract:contract(g),approval:g.approval,stageStates:g.stageStates,delivery:g.delivery});
    next.requests[m.key]={fingerprint:m.fp,at:timestamp()};goals.set(id,next);save(next);return publicGoal(next);
   },
-  async plan(pid,id,input){const g=goal(pid,id);usable(g);const m=memo(g,'plan',input);if(m.existing)return publicGoal(g);revision(g,input);if(running.has(id)||controllers.has(id)||terminals.has(g.status))throw fault('当前目标不能重新规划');g.revision++;g.approval=null;g.delivery=null;g.stageStates={};g.preparationAttempts||=[];g.preparationAttempts.push(g.preparation);g.preparation=freshLedger();g.status='planning';g.reason=null;g.needsUser=false;remember(g,m);const controller=new AbortController();controllers.set(id,controller);let finish;const done=new Promise(resolve=>finish=resolve);preparing.set(id,done);try{const result=await context(g,'plan',controller.signal,()=>runPlanner({project:copy(project(pid)),goal:publicGoal(g),signal:controller.signal}));controller.signal.throwIfAborted();stagePlan(g,result);save(g);}catch(e){if(g.executionUnknown){pauseState(g,'execution_unknown');}else if(g.requestedStop==='stop'){g.status='stopped';g.reason='user_stopped';g.needsUser=false;g.requestedStop=null;save(g);}else if(g.requestedStop==='pause'){g.requestedStop=null;pauseState(g,'user_paused',false);}else pauseState(g,e.reason||'planning_failed');}finally{controllers.delete(id);preparing.delete(id);finish();queue();}return publicGoal(g);},
+  async plan(pid,id,input){const g=goal(pid,id);usable(g);const m=memo(g,'plan',input);if(m.existing)return publicGoal(g);revision(g,input);if(running.has(id)||controllers.has(id)||terminals.has(g.status))throw fault('当前目标不能重新规划');g.revision++;g.approval=null;g.delivery=null;g.adoption=null;g.adoptionIntent=null;g.stageStates={};g.preparationAttempts||=[];g.preparationAttempts.push(g.preparation);g.preparation=freshLedger();g.status='planning';g.reason=null;g.needsUser=false;remember(g,m);const controller=new AbortController();controllers.set(id,controller);let finish;const done=new Promise(resolve=>finish=resolve);preparing.set(id,done);try{const result=await context(g,'plan',controller.signal,()=>runPlanner({project:copy(project(pid)),goal:publicGoal(g),signal:controller.signal}));controller.signal.throwIfAborted();stagePlan(g,result);save(g);}catch(e){if(g.executionUnknown){pauseState(g,'execution_unknown');}else if(g.requestedStop==='stop'){g.status='stopped';g.reason='user_stopped';g.needsUser=false;g.requestedStop=null;save(g);}else if(g.requestedStop==='pause'){g.requestedStop=null;pauseState(g,'user_paused',false);}else pauseState(g,e.reason||'planning_failed');}finally{controllers.delete(id);preparing.delete(id);finish();queue();}return publicGoal(g);},
   approve(pid,id,input){const g=goal(pid,id),p=project(pid);usable(g);const m=memo(g,'approve',input);if(m.existing)return publicGoal(g);revision(g,input);if(!g.stages.length||running.has(id)||controllers.has(id)||g.status==='adopted'||g.status==='stopped')throw fault('没有可批准的完整阶段计划');stagePlan(copy(g),{stages:g.stages,preview:g.preview});g.policy=policySnapshot();g.approval={id:crypto.randomUUID(),revision:g.revision,hash:approvalHash(p,g),at:timestamp()};g.approvals.push(copy(g.approval));g.status='approved';g.reason=null;g.needsUser=false;remember(g,m);return publicGoal(g);},
   start(pid,id,input){const g=goal(pid,id),p=project(pid);usable(g);const m=memo(g,'start',input);if(m.existing)return publicGoal(g);authorized(p,g);if(g.status!=='approved')throw fault('目标须先批准且未执行');g.status='queued';g.reason=null;remember(g,m);queue();return publicGoal(g);},
   pause(pid,id,input){const g=goal(pid,id);usable(g);const m=memo(g,'pause',input);if(m.existing)return publicGoal(g);if(terminals.has(g.status))throw fault('目标已经结束');g.requestedStop='pause';g.status=controllers.has(id)?'pausing':'paused';g.reason='user_paused';g.needsUser=false;if(!controllers.has(id))g.requestedStop=null;try{remember(g,m);}finally{controllers.get(id)?.abort(fault('用户暂停','user_paused'));}return publicGoal(g);},
@@ -201,10 +276,9 @@ export function createProjectManager({cwd=process.cwd(),workspaceProvider=worksp
   extend(pid,id,input){const g=goal(pid,id);usable(g);const m=memo(g,'extend',input);if(m.existing)return publicGoal(g);revision(g,input);if(running.has(id)||controllers.has(id)||!g.approval)throw fault('请暂停并确认原批准后追加预算');authorized(project(pid),g);const budget=limits({maxCalls:input.maxCalls??g.budget.maxCalls,maxActiveMs:input.maxActiveMs??g.budget.maxActiveMs});if(budget.maxCalls<g.budget.maxCalls||budget.maxActiveMs<g.budget.maxActiveMs||JSON.stringify(budget)===JSON.stringify(g.budget))throw fault('续批须增加累计预算，不重置用量');g.extensions.push({at:timestamp(),before:copy(g.budget),after:budget,requestId:input.requestId});g.budget=budget;g.approval={...g.approval,id:crypto.randomUUID(),hash:approvalHash(project(pid),g),at:timestamp()};g.approvals.push(copy(g.approval));remember(g,m);return publicGoal(g);},
   delivery(pid,id){const g=goal(pid,id);usable(g);if(!g.delivery)throw fault('尚无独立验收通过的交付');const d=changedWorkspace(g);return {goal:publicGoal(g),...d};},
   async preview(pid,id,input){const g=goal(pid,id);usable(g);const m=memo(g,'preview',input);revision(g,input);if(!g.delivery||!g.preview)throw fault('尚无可运行交付入口');if(changedWorkspace(g).hash!==g.delivery.hash)throw fault('工作区交付已变化，需重新验收','delivery_changed');const preview=await previewManager.start({key:pid+':'+id,cwd:g.workspace.root,command:process.execPath,args:[g.preview.entry,...g.preview.args]});remember(g,m);g.delivery.runningPreview=preview;save(g);return {goal:publicGoal(g),preview};},
-  adopt(pid,id,input){const g=goal(pid,id);usable(g);const m=memo(g,'adopt',input);if(m.existing)return {goal:publicGoal(g),adoption:g.adoption};revision(g,input);if(g.status==='adopted')throw fault('目标已经采用');if(g.status!=='delivered'||!g.delivery||input.deliveryHash!==g.delivery.hash)throw fault('需确认当前已验收交付版本','stale_delivery');authorized(project(pid),g);
-   const parent=leases.openParent({workId:'legacy-adopt:'+g.id+':'+crypto.randomUUID(),workspaceRoot:project(pid).root,kind:'legacy_adoption'});let writer;
-   try{writer=leases.tryAcquireWriter(parent,{workId:parent.workId+':write'});const adoption=workspaceProvider.adoptWorkspace({workspace:g.workspace,expectedHash:g.delivery.hash,requestId:input.requestId});g.adoption=adoption;g.status='adopted';g.needsUser=false;remember(g,m);return {goal:publicGoal(g),adoption};}
-   finally{if(writer)leases.settleWriter(writer,{confirmed:true});leases.finishParent(parent);}
+  adopt(pid,id,input){const g=goal(pid,id);usable(g,{allowAdoptionPending:true});const m=memo(g,'adopt',input);if(m.existing)return {goal:publicGoal(g),adoption:g.adoption};revision(g,input);if(g.status==='adopted')throw fault('目标已经采用');if(g.status!=='delivered')throw fault('需确认当前已验收交付版本','stale_delivery');
+   const {binding,intent,reused}=adoptionInput(g,input,m);if(!reused)authorized(project(pid),g);if(changedWorkspace(g).hash!==binding.deliveryHash)throw fault('工作区交付在验收后发生变化，需重新验收','delivery_changed');
+   const adoption=resumeAdoption(g,intent);return {goal:publicGoal(g),adoption};
   },
   control:()=>({paused:registry.paused}),
   setStartup({enabled,requestId}){if(typeof enabled!=='boolean'||typeof requestId!=='string'||!requestId||requestId.length>150)throw fault('登录启动配置参数无效','invalid_request',400);const key='startup:'+requestId,fp=digest({enabled});if(registry.requests[key]){if(registry.requests[key].fingerprint!==fp)throw fault('请求标识冲突');return getLoginStartup({cwd});}const result=setLoginStartup({cwd,enabled});registry.requests[key]={fingerprint:fp};persistRegistry();return result;},

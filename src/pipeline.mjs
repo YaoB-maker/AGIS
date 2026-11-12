@@ -19,7 +19,7 @@ import { ADAPTERS } from "./adapters/registry.mjs";
 import { loadRoutingConfig, relayDecision, selectModelCandidate } from "./model-routing.mjs";
 import {reserveRoleRelay,inheritedRelayBudget} from './work-relay-budget.mjs';
 import { collectModelInventory } from "./model-inventory.mjs";
-import {snapshot as takeFilesSnapshot,checkBoundary} from './guard.mjs';
+import {snapshot as takeFilesSnapshot,checkBoundary,diffSnapshots,snapshotHash} from './guard.mjs';
 
 function freezeRoutingConfig(config) {
   Object.freeze(config.fundingOrder);
@@ -77,7 +77,7 @@ function sourceForAdapter(adapterId) {
 export async function runPipeline({ goal, cwd, adapter = 'auto', concurrency = 2, doVerify = true,
   plannerAdapter, verifierAdapter, taskPlan, signal, attachments=[], attachmentSnapshot=[], policy = policySnapshot(), sourceRunId, log = () => {}, emit = () => {},
   routingConfig, modelInventory, adapterRunners = {}, maxTaskBudgetMs=180000, preflight,
-  verificationMode='identity', verificationChecks }) {
+  verificationMode='identity', verificationChecks, resolveExecutionIdentity }) {
   if(!Number.isSafeInteger(maxTaskBudgetMs)||maxTaskBudgetMs<1||maxTaskBudgetMs>policy.limits.jobBudgetMs)throw new Error('任务预算超过主机整项预算');
   if(!['identity','session'].includes(verificationMode))throw new Error('不支持的验收模式');
   const resolvedVerifierAdapter = verifierAdapter || process.env.AGIS_VERIFIER || 'claude';
@@ -379,7 +379,7 @@ export async function runPipeline({ goal, cwd, adapter = 'auto', concurrency = 2
       usedCandidateIds,
     });
   }
-  async function verifyWithRelay(task, result) {
+  async function verifyWithRelayUnchecked(task, result) {
     if(verificationMode==='session'){
       const failure=reason=>({verdict:'fail',reason,by:resolvedVerifierAdapter,category:'verification',retryable:false,incomplete:true});
       if(typeof verificationChecks!=='function')return failure('普通验收缺少主机复核配置，不能只相信模型自述');
@@ -575,10 +575,56 @@ export async function runPipeline({ goal, cwd, adapter = 'auto', concurrency = 2
       incomplete: second.verdict !== 'pass' || second.incomplete === true,
     };
   }
+  async function verifyWithRelay(task, result) {
+    const callId=crypto.randomUUID(),startedAt=new Date().toISOString();
+    let before;
+    try{before=takeFilesSnapshot(cwd,{allowedPaths:task.allowedPaths});}
+    catch(error){
+      return {
+        verdict:'fail',reason:`验收前成果取证失败：${error.message||error}`,by:resolvedVerifierAdapter,
+        category:'verification',retryable:false,incomplete:true,relayUsed:false,
+        evidence:{callId,startedAt,finishedAt:new Date().toISOString(),integrityChecked:false,changedFiles:[]},
+      };
+    }
+    if(before.complete!==true)return {
+      verdict:'fail',reason:`验收前成果取证不完整：${before.incompleteReason||'原因未知'}`,by:resolvedVerifierAdapter,
+      category:'verification',retryable:false,incomplete:true,relayUsed:false,
+      evidence:{callId,startedAt,finishedAt:new Date().toISOString(),integrityChecked:false,changedFiles:[]},
+    };
+    const beforeHash=snapshotHash(before);
+    const contractHash=crypto.createHash('sha256').update(JSON.stringify({
+      goal:task.goal,acceptance:task.acceptance,allowedPaths:task.allowedPaths,adapterId:task.adapterId,
+    })).digest('hex');
+    const checkedTask={...task,contractHash,manifestHash:beforeHash};
+    const verdict=await verifyWithRelayUnchecked(checkedTask,result);
+    let after;
+    try{after=takeFilesSnapshot(cwd,{allowedPaths:task.allowedPaths});}
+    catch(error){after=null;}
+    const changes=after?diffSnapshots(before,after):{added:[],modified:[],removed:[]};
+    const changedFiles=[...changes.added,...changes.modified,...changes.removed].sort();
+    const evidence={
+      callId,contractHash,manifestHash:beforeHash,beforeHash,afterHash:after?snapshotHash(after):null,
+      startedAt,finishedAt:new Date().toISOString(),integrityChecked:Boolean(after?.complete===true),
+      changedFiles,incompleteReason:after?.complete===true?null:(after?.incompleteReason||'验收后成果取证失败'),
+    };
+    writeJson(path.join(runCtx.dir,'tasks',`${task.id}.verification-manifest.json`),evidence);
+    if(!after||after.complete!==true)return {
+      ...verdict,verdict:'fail',reason:`验收后成果取证不完整：${evidence.incompleteReason}`,
+      by:verdict.by||resolvedVerifierAdapter,category:'verification',retryable:false,incomplete:true,
+      evidence:{...verdict.evidence,...evidence},
+    };
+    if(changedFiles.length)return {
+      ...verdict,verdict:'fail',reason:'验收期间改动业务文件：'+changedFiles.join('、'),
+      by:verdict.by||resolvedVerifierAdapter,category:'verification',retryable:false,incomplete:true,
+      evidence:{...verdict.evidence,...evidence},
+    };
+    return {...verdict,contractHash,manifestHash:beforeHash,evidence:{...verdict.evidence,...evidence},incomplete:verdict.incomplete===true};
+  }
   async function execute(batch) {
     emit({type:'phase',phase:'executing',needsUser:false,reason:null});
     resolveUploads(cwd,attachments,attachmentSnapshot);
     const batchResults = await executeAll({ tasks: batch, adapter: adapterId, concurrency, signal, adapterRunners,
+      resolveExecutionIdentity, requireExecutionIdentity:doVerify&&verificationMode==='identity'&&!frozenRouting.allowUnverifiedIdentity,
       log, onTaskStart: t => {
         if (!Array.isArray(t.executionSource) || !t.executionSource.length) {
           t.executionSource = [sourceForAdapter(t.adapterId || adapterId)];

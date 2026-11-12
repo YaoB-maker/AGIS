@@ -16,7 +16,7 @@ async function fixture(t,options={}){
  const invoke=(purpose,signal,work)=>invokeAgent({adapterId:purpose==='plan'?'hermes':'claude',purpose,timeoutMs:50,signal},work);
  const runPlanner=async({signal,goal})=>invoke('plan',signal,async()=>({stages:[1,2].map(i=>({id:'s'+i,title:'阶段'+i,goal:goal.goal+'阶段'+i,allowedPaths:['out.txt'],acceptance:['内容正确'],adapterId:'claude',dependsOn:i===2?['s1']:[]})),preview:{entry:'app.mjs'}}));
  const runStage=async({stage,signal})=>invoke('execute',signal,async()=>{calls.push(stage.id);return {passed:true,runId:'run-'+stage.id};});
- const runFinal=async({signal})=>invoke('verify',signal,async()=>({verdict:'pass',reason:'独立核验完整目标'}));
+ const runFinal=async({signal})=>invoke('verify',signal,async()=>({verdict:'pass',reason:'独立核验完整目标',manifestHash:'f'.repeat(64)}));
  const config={cwd,workspaceHome:path.join(home,'workspaces'),workspaceProvider,runPlanner,runStage,runFinal,...options};
  const m=createProjectManager(config);t.after(()=>m.close());
  const project=()=>{const root=path.join(home,'p-'+Math.random().toString(36).slice(2));fs.mkdirSync(root);return m.register({root,name:'项目',requestId:root});};
@@ -106,4 +106,95 @@ test('项目主控配置独立快照，原目录配置变化不自动换模型�
  assert.equal(f.m.getProjectSettings(p.id).model,original.model);
  await f.m.plan(p.id,g.id,{requestId:'plan',revision:g.revision});const x=f.m.getGoal(p.id,g.id);f.m.approve(p.id,g.id,{revision:x.revision,requestId:'approve'});
  const settings=f.m.setProjectSettings(p.id,{baseUrl:original.baseUrl,model:'explicit-choice',apiKey:'private-test-key-123',requestId:'settings'});assert.equal(settings.model,'explicit-choice');assert.ok(!JSON.stringify(settings).includes('private-test-key-123'));assert.equal(f.m.getGoal(p.id,g.id).approval.status,'revoked');assert.throws(()=>f.m.start(p.id,g.id,{requestId:'start'}),/配置|批准/);
+});
+
+test('交付绑定当前契约修订与最终manifest，过期采用确认被拒绝',async t=>{
+ const f=await fixture(t),p=f.project(),g=f.goal(p);
+ await f.m.plan(p.id,g.id,{requestId:'plan',revision:g.revision});let x=f.m.getGoal(p.id,g.id);
+ f.m.approve(p.id,g.id,{revision:x.revision,requestId:'approve'});f.m.start(p.id,g.id,{requestId:'start'});
+ await f.until(()=>f.m.getGoal(p.id,g.id).status==='delivered');x=f.m.getGoal(p.id,g.id);
+ assert.equal(x.delivery.contractRevision,x.revision);assert.equal(x.delivery.manifestHash,'f'.repeat(64));assert.match(x.delivery.hash,/^delivery-hash$/);
+ const valid={revision:x.revision,deliveryHash:x.delivery.hash,manifestHash:x.delivery.manifestHash,contractRevision:x.delivery.contractRevision};
+ assert.throws(()=>f.m.adopt(p.id,g.id,{...valid,deliveryHash:'stale',requestId:'stale-delivery'}),error=>error.reason==='stale_delivery');
+ assert.throws(()=>f.m.adopt(p.id,g.id,{...valid,manifestHash:'0'.repeat(64),requestId:'stale-manifest'}),error=>error.reason==='stale_manifest');
+ assert.throws(()=>f.m.adopt(p.id,g.id,{...valid,contractRevision:x.revision-1,requestId:'stale-contract'}),error=>error.reason==='stale_contract');
+ const adopted=f.m.adopt(p.id,g.id,{...valid,requestId:'adopt'});assert.equal(adopted.goal.status,'adopted');assert.equal(adopted.adoption.manifestHash,valid.manifestHash);
+});
+
+test('源写入后目标保存前中断，重启沿用原requestId对账且不覆盖后续用户修改',async t=>{
+ let calls=[],workspaceRoot=null;
+ const workspaceProvider={
+  validateProjectRoot:r=>fs.realpathSync(r),
+  createWorkspace:({sourceRoot,directory})=>{workspaceRoot=sourceRoot;fs.mkdirSync(directory,{recursive:true});return {root:directory,sourceRoot,baseline:{sourceRoot,head:'one',files:[]}};},
+  inspectWorkspace:()=>({hash:'delivery-hash',changes:[],conflicts:[]}),
+  adoptWorkspace({expectedHash,requestId}){
+   calls.push({expectedHash,requestId});
+   if(calls.length===1){fs.writeFileSync(path.join(workspaceRoot,'adopted.txt'),'delivery');throw Object.assign(new Error('simulated crash after durable source write'),{reason:'fixture_crash'});}
+   assert.equal(fs.readFileSync(path.join(workspaceRoot,'adopted.txt'),'utf8'),'later user edit');
+   return {status:'adopted',hash:expectedHash,requestId,changes:[]};
+  },
+ };
+ const f=await fixture(t,{workspaceProvider}),p=f.project(),g=f.goal(p);
+ await f.m.plan(p.id,g.id,{requestId:'plan',revision:g.revision});let x=f.m.getGoal(p.id,g.id);
+ f.m.approve(p.id,g.id,{revision:x.revision,requestId:'approve'});f.m.start(p.id,g.id,{requestId:'start'});
+ await f.until(()=>f.m.getGoal(p.id,g.id).status==='delivered');x=f.m.getGoal(p.id,g.id);
+ const input={revision:x.revision,deliveryHash:x.delivery.hash,manifestHash:x.delivery.manifestHash,contractRevision:x.delivery.contractRevision,requestId:'adopt-recover'};
+ assert.throws(()=>f.m.adopt(p.id,g.id,input),/simulated crash/);x=f.m.getGoal(p.id,g.id);
+ assert.equal(x.status,'delivered');assert.equal(x.reason,'adoption_unknown');assert.equal(x.needsUser,true);assert.equal(x.adoptionIntent.status,'unknown');
+ assert.throws(()=>f.m.edit(p.id,g.id,{revision:x.revision,goal:'试图在对账前改写原目标契约',requestId:'edit-during-adoption'}),error=>error.reason==='adoption_unknown');
+ assert.equal(f.m.getGoal(p.id,g.id).adoptionIntent.requestId,input.requestId);
+ fs.writeFileSync(path.join(workspaceRoot,'adopted.txt'),'later user edit');await f.m.close();
+ const {createProjectManager}=await import('../src/projects.mjs');const restarted=createProjectManager(f.config);t.after(()=>restarted.close());
+ await f.until(()=>restarted.getGoal(p.id,g.id).status==='adopted');x=restarted.getGoal(p.id,g.id);
+ assert.deepEqual(calls.map(call=>call.requestId),['adopt-recover','adopt-recover']);assert.equal(fs.readFileSync(path.join(workspaceRoot,'adopted.txt'),'utf8'),'later user edit');
+ assert.equal(x.adoption.manifestHash,input.manifestHash);assert.equal(x.adoption.contractRevision,input.contractRevision);
+});
+
+test('最终验收期间工作区checkpoint变化时不能签发交付',async t=>{
+ let checkpoint='before-final';
+ const workspaceProvider={validateProjectRoot:r=>fs.realpathSync(r),createWorkspace:({sourceRoot,directory})=>{fs.mkdirSync(directory,{recursive:true});return {root:directory,sourceRoot,baseline:{sourceRoot,head:'one',files:[]}};},inspectWorkspace:()=>({hash:checkpoint,changes:[],conflicts:[]}),adoptWorkspace:()=>({status:'adopted'})};
+ const f=await fixture(t,{workspaceProvider,runFinal:async()=>{checkpoint='after-final';return {verdict:'pass',reason:'fixture最终验收',manifestHash:'f'.repeat(64)};}}),p=f.project(),g=f.goal(p);
+ await f.m.plan(p.id,g.id,{requestId:'plan',revision:g.revision});let x=f.m.getGoal(p.id,g.id);f.m.approve(p.id,g.id,{revision:x.revision,requestId:'approve'});f.m.start(p.id,g.id,{requestId:'start'});
+ await f.until(()=>f.m.getGoal(p.id,g.id).status==='paused');x=f.m.getGoal(p.id,g.id);assert.equal(x.reason,'workspace_changed');assert.equal(x.delivery,null);
+});
+
+test('真实进程式崩溃留下的采用writer必须凭原请求与底层回执对账',async t=>{
+ const calls=[];let workspaceRoot=null;
+ const workspaceProvider={validateProjectRoot:r=>fs.realpathSync(r),createWorkspace:({sourceRoot,directory})=>{workspaceRoot=sourceRoot;fs.mkdirSync(directory,{recursive:true});return {root:directory,sourceRoot,baseline:{sourceRoot,head:'one',files:[]}};},inspectWorkspace:()=>({hash:'delivery-hash',changes:[],conflicts:[]}),adoptWorkspace({expectedHash,requestId}){calls.push({expectedHash,requestId});assert.equal(fs.readFileSync(path.join(workspaceRoot,'adopted.txt'),'utf8'),'later user edit');return {status:'adopted',hash:expectedHash,requestId,changes:[]};}};
+ const f=await fixture(t,{workspaceProvider}),p=f.project(),g=f.goal(p);
+ await f.m.plan(p.id,g.id,{requestId:'plan',revision:g.revision});let x=f.m.getGoal(p.id,g.id);f.m.approve(p.id,g.id,{revision:x.revision,requestId:'approve'});f.m.start(p.id,g.id,{requestId:'start'});
+ await f.until(()=>f.m.getGoal(p.id,g.id).status==='delivered');x=f.m.getGoal(p.id,g.id);
+ const requestId='crash-adoption',intentId='11111111-1111-4111-8111-111111111111',leaseWorkId=`legacy-adopt:${g.id}:${intentId}`;
+ const {getExecutionLeases}=await import('../src/execution-leases.mjs'),leases=getExecutionLeases(f.config.cwd),parent=leases.openParent({workId:leaseWorkId,workspaceRoot:p.root,kind:'legacy_adoption'});leases.tryAcquireWriter(parent,{workId:leaseWorkId+':write'});
+ fs.writeFileSync(path.join(workspaceRoot,'adopted.txt'),'later user edit');
+ const file=path.join(f.config.cwd,'.agis','projects',p.id,'goals',g.id+'.json'),saved=JSON.parse(fs.readFileSync(file,'utf8'));
+ saved.adoptionIntent={id:intentId,leaseWorkId,requestId,deliveryHash:x.delivery.hash,manifestHash:x.delivery.manifestHash,contractRevision:x.delivery.contractRevision,requestKey:`adopt:${requestId}`,fingerprint:'fixture',status:'applying',attempts:1,lastAttemptAt:new Date().toISOString()};
+ saved.reason='adoption_pending';fs.writeFileSync(file,JSON.stringify(saved));await f.m.close();leases.close();
+ const {createProjectManager}=await import('../src/projects.mjs');const restarted=createProjectManager(f.config);t.after(()=>restarted.close());await f.until(()=>restarted.getGoal(p.id,g.id).status==='adopted');
+ const leaseView=restarted&&getExecutionLeases(f.config.cwd);try{const state=leaseView.snapshot();assert.equal(state.writer,null);assert.equal(state.parents[leaseWorkId].status,'completed');assert.equal(state.parents[leaseWorkId].reconciliation.requestId,requestId);}finally{leaseView.close();}
+ assert.deepEqual(calls,[{expectedHash:x.delivery.hash,requestId}]);assert.equal(fs.readFileSync(path.join(workspaceRoot,'adopted.txt'),'utf8'),'later user edit');
+});
+
+test('目标已保存adopted但writer未释放时重启只清理原租约',async t=>{
+ let calls=0;const workspaceProvider={validateProjectRoot:r=>fs.realpathSync(r),createWorkspace:({sourceRoot,directory})=>{fs.mkdirSync(directory,{recursive:true});return {root:directory,sourceRoot,baseline:{sourceRoot,head:'one',files:[]}};},inspectWorkspace:()=>({hash:'delivery-hash',changes:[],conflicts:[]}),adoptWorkspace({expectedHash,requestId}){calls++;return {status:'adopted',hash:expectedHash,requestId,changes:[]};}};
+ const f=await fixture(t,{workspaceProvider}),p=f.project(),g=f.goal(p);
+ await f.m.plan(p.id,g.id,{requestId:'plan',revision:g.revision});let x=f.m.getGoal(p.id,g.id);f.m.approve(p.id,g.id,{revision:x.revision,requestId:'approve'});f.m.start(p.id,g.id,{requestId:'start'});
+ await f.until(()=>f.m.getGoal(p.id,g.id).status==='delivered');x=f.m.getGoal(p.id,g.id);
+ const input={revision:x.revision,deliveryHash:x.delivery.hash,manifestHash:x.delivery.manifestHash,contractRevision:x.delivery.contractRevision,requestId:'adopt-complete'};f.m.adopt(p.id,g.id,input);x=f.m.getGoal(p.id,g.id);
+ const {getExecutionLeases}=await import('../src/execution-leases.mjs'),leases=getExecutionLeases(f.config.cwd),parent=leases.openParent({workId:x.adoptionIntent.leaseWorkId,workspaceRoot:p.root,kind:'legacy_adoption'});leases.tryAcquireWriter(parent,{workId:x.adoptionIntent.leaseWorkId+':write'});await f.m.close();leases.close();
+ const {createProjectManager}=await import('../src/projects.mjs');const restarted=createProjectManager(f.config);t.after(()=>restarted.close());x=restarted.getGoal(p.id,g.id);
+ assert.equal(x.status,'adopted');assert.equal(calls,1);assert.match(x.adoption.leaseReconciledAt,/^\d{4}-/);
+ const leaseView=getExecutionLeases(f.config.cwd);try{assert.equal(leaseView.snapshot().writer,null);assert.equal(leaseView.snapshot().parents[x.adoptionIntent.leaseWorkId].status,'completed');}finally{leaseView.close();}
+});
+
+test('目标已保存adopted且writer已释放但父租约未关闭时重启补完对账',async t=>{
+ let calls=0;const workspaceProvider={validateProjectRoot:r=>fs.realpathSync(r),createWorkspace:({sourceRoot,directory})=>{fs.mkdirSync(directory,{recursive:true});return {root:directory,sourceRoot,baseline:{sourceRoot,head:'one',files:[]}};},inspectWorkspace:()=>({hash:'delivery-hash',changes:[],conflicts:[]}),adoptWorkspace({expectedHash,requestId}){calls++;return {status:'adopted',hash:expectedHash,requestId,changes:[]};}};
+ const f=await fixture(t,{workspaceProvider}),p=f.project(),g=f.goal(p);
+ await f.m.plan(p.id,g.id,{requestId:'plan',revision:g.revision});let x=f.m.getGoal(p.id,g.id);f.m.approve(p.id,g.id,{revision:x.revision,requestId:'approve'});f.m.start(p.id,g.id,{requestId:'start'});
+ await f.until(()=>f.m.getGoal(p.id,g.id).status==='delivered');x=f.m.getGoal(p.id,g.id);
+ const input={revision:x.revision,deliveryHash:x.delivery.hash,manifestHash:x.delivery.manifestHash,contractRevision:x.delivery.contractRevision,requestId:'adopt-parent-window'};f.m.adopt(p.id,g.id,input);x=f.m.getGoal(p.id,g.id);
+ const {getExecutionLeases}=await import('../src/execution-leases.mjs'),leases=getExecutionLeases(f.config.cwd),parent=leases.openParent({workId:x.adoptionIntent.leaseWorkId,workspaceRoot:p.root,kind:'legacy_adoption'}),writer=leases.tryAcquireWriter(parent,{workId:x.adoptionIntent.leaseWorkId+':write'});leases.settleWriter(writer,{confirmed:true});await f.m.close();leases.close();
+ const {createProjectManager}=await import('../src/projects.mjs');const restarted=createProjectManager(f.config);t.after(()=>restarted.close());x=restarted.getGoal(p.id,g.id);
+ assert.equal(x.status,'adopted');assert.equal(calls,1);assert.match(x.adoption.leaseReconciledAt,/^\d{4}-/);
+ const leaseView=getExecutionLeases(f.config.cwd);try{assert.equal(leaseView.snapshot().writer,null);assert.equal(leaseView.snapshot().parents[x.adoptionIntent.leaseWorkId].status,'completed');}finally{leaseView.close();}
 });
