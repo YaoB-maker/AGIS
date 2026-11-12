@@ -170,3 +170,30 @@
 - 新增行为先取得4项预期RED，修复后定向回归45/45；派发、授权、生产server、原生提示词与调用链联合定向72/72通过。
 - 首次完整回归为722/723，唯一失败是本次未修改的settings URL指纹用例；该用例单独连续5轮通过，第二次完整回归723/723通过，0失败/取消/跳过，61.212秒。单次波动已保留在审查报告中。
 - 本阶段没有调用真实模型或真实Agent，HC-11仍未完成。用户已选择`codex`执行、`claude`独立验收；下一步提交推送本阶段后，用最小工作区完成原Hermes会话真实工具闭环。
+
+## 2026-11-12 — T-114 接续离线复核
+
+- 当前聊天用户要求继续。先发现聊天目录是旧快照，随后核对实际开发工作区codex/hermes-dispatch、HEAD 9eaca79及原中断聊天；没有重复实施T-102至T-113。
+- 保留两项已有未提交修改：Codex调用的两个exclude-temp配置参数及对应测试。本轮没有更改产品源码。
+- 读取原两批真实失败：9bb83730-c899-4667-b70f-663b74149157、36e09a43-42a8-4aa6-bfcd-699094f3a330；t1均task_budget_exhausted、Claude因dependency_failed未启动，两个原账本callsUsed均2。没有把原生主回合终态提升为独立验收通过。
+- 实际bundled CLI为0.167.0-alpha.4.1，非PATH npm 0.167.2。无模型stdio app-server仅initialize/config/read/command/exec，不创建聊天或回合，证实两个参数生效且可写固定标记；基线同样通过，不能据此声称原split-roots/apply_patch故障已修复。
+- 本轮定向23/23、完整npm test 724/724通过，0失败/取消/跳过，Node v24.19.0，72.4255275秒；Python、真实模型与Agent、完整桌面和Windows重启未执行。
+- HC-11保持OPEN。未重置旧预算，真实新一轮需明确新增最多2次调用：codex执行1、claude验收1，范围仍hello.txt。未新增模型调用，未提交、推送、改Hermes配置或重启Gateway。
+- 证据：docs/reviews/2026-11-12-hc11-continuation-validation.md；无模型探针及完整日志位于.agis/hermes-dispatch-continuation-20261112/。
+## 2026-11-12 — T-114 / HC-11 r3 明确授权真实测试
+
+- 用户批准新一轮Codex执行1次、Claude验收1次，各最多180000ms，仅hello.txt。冻结新契约、规则正文与两个字节hash、授权、独立host/workspace；不改旧两批失败账本。
+- 使用实施worktree HEAD 9eaca79及已有未提交exclude参数，真实生产CLI监听本机5201，附着现有Gateway/default profile；无fake executor、权限提升、模型/profile覆盖或Gateway重启。
+- job b82cfaa0-a997-4b8f-8858-ca3d7682accc，batch 1bf2a7ef-4c1b-49c4-bb17-edc3f5cf1030：一次dispatch、两次wait；Codex PID25052约62.5秒业务failed、进程exit0，Claude dependency_failed未启动。实际Codex1次、Claude0次，账本按两任务预留callsUsed=2；未再次派发或退回重试。
+- 原生Codex rollout直接证明两个exclude均true，但exec_command仍返回unelevated restricted-token sandbox不能enforce split writable root sets。候选参数不足，具体触发根规则尚未定位，不宣称升级或更换模式可修复。
+- hello.txt不存在，工作区为空，完整前后manifest相同、changedFiles=[]。原Hermes同会话明确回传失败，原admission只读inspect为terminal/completed；原生回合正常完成不提升验收状态。
+- 核实5201停止、直接Codex PID退出、短期connection.json撤销；treeExitConfirmed=false保留。8个冻结关键源码hash未漂移，本轮不重复724项离线产品套件，未执行完整桌面/OS恢复。
+- 独立只读复核与主Agent原始证据复核一致，可登记真实失败回传完成；HC-11、T-114与依赖的T-115仍未完成。未新增调用、改原生配置、提交或推送。
+- 证据docs/reviews/2026-11-12-hc11-real-r3-validation.md；原聊天工作区.agis/hc11-authorized-20261112-r3为运行证据，开发工作区同名目录为归档副本。下一步仅无模型对齐完整权限策略，不能据当前证据重复付费试错。
+
+## 2026-11-12 — GitHub 交接检查点
+
+- 用户明确要求每次交接上传 GitHub，防止额度中断丢失上下文；将频率、内容和远端核对要求写入 AGENTS.md。
+- 新增根 HANDOFF 入口与日期快照，索引现行规则、状态、TODO、日志及 r3 真实失败证据；T-114/HC-11 继续 OPEN。
+- 本次只发布文档与明确标注不足的候选补丁，不直接暂存两处源文件；新克隆可按补丁恢复，本机已应用且不应重复。代码基线 9eaca790078ea70cc2fcbefdcf10c3829d87c902。
+- 不调用模型、不改原生权限或 profile、不合并默认分支、不部署；发布后核对远端分支提交。

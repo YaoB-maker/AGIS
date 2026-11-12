@@ -43,7 +43,7 @@ proof 包含 sessionId、taskId、sessionKey、workspaceRoot、profile、admissi
 
 生产 `startServer` 已使用上述 factory：原生 job 回调冻结 session source，父租约和 AbortSignal 保持主机对象身份；`prepare` 只预置 pending context，真实 admission 回执通过 `provision` 生效。authority verifier 每次请求都重新 inspect 原 Gateway，比较 job、会话、task/session key、目录、profile、instance、epoch 和 generation，不接受模型自报或旧缓存。job 成功、失败、中断、取消、停止及服务关闭都会撤销 binding 和自有连接文件。
 
-当前没有真实模型调用、真实执行 Agent 或独立验收 Agent 证据，因此 HC-11 仍 OPEN。不得把 no-model Gateway 探测、连接文件签发测试或 fake executor 集成测试表述为真实闭环。
+2026-11-12 的 r3 已记录原 Hermes 会话真实工具派发、Codex 真实执行调用和失败回传；Codex 原生工具因 Windows unelevated 沙箱策略拒绝启动命令，Claude 依赖阻断而未启动，因此 HC-11 仍 OPEN。详见 [r3 实测证据](reviews/2026-11-12-hc11-real-r3-validation.md)。不得把原生回合正常结束、失败回传已核验或无模型探针当作独立验收通过。
 
 真实启用仍需由主机提供明确授权策略。仓库默认 `allowedAdapters=[]` 是安全基线，只有上层显式给出允许的 adapter、路径、预算和验收范围后，`agis_dispatch` 才可能成功。插件目录仍放入**现有 profile** 的 Hermes home/plugins/agis-dispatch，并通过已有 plugins.enabled 机制启用；连接文件只含本机 endpoint 和本次主机签发的短期 toolToken，不提交 Git、不由模型填写，admission 结束后立即删除。
 

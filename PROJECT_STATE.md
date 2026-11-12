@@ -1,22 +1,24 @@
 # AGIS 项目状态卡
 
-- 当前阶段：T-113本地闭环完成；`agis-dispatch`已安装到现有默认Hermes profile；T-114生产dispatch service/authority resolver、显式授权文件、任务manifest和独立验收状态已接线并通过完整回归；真实模型、执行Agent、独立验收Agent与HC-11仍未完成。
+- 当前阶段：T-114 r3已按新增授权完成真实测试，结果失败；同一Hermes会话真实派发与失败回传已核验，Codex原生exec被Windows unelevated沙箱拒绝，Claude未启动、HC-11仍OPEN。两个exclude参数虽真实生效仍不足。
 - 用户来源：2026-11-12明确Hermes分配任务、AGIS连接已有Agent并派发回传，要求重规划实施计划和任务清单。
 - 项目根目录：当前 AGIS 仓库。
-- 基线提交：b87f7f5f8ed3b8f8c3e5080bc5632842fe6d65b7（本阶段新增提交在完成后记录到DEVLOG）。
+- 代码基线：9eaca790078ea70cc2fcbefdcf10c3829d87c902；本次仅发布交接文档，两个未提交候选源文件以 docs/handoffs/2026-11-12-codex-sandbox-candidate.patch 保存。
 - 开发工作区：C:/Users/Windows/.codex/worktrees/agis-hermes-dispatch/AGIS（Codex管理）；开发分支codex/hermes-dispatch；原快照分支保留。
-- 规则：AGENTS.md；SHA256 37AD45603C473C9BC2F9B89967079F72C8CF9633B72CC8D7EC105FB0F761038A。
+- 规则：AGENTS.md；SHA256 BB77ABF4D69C6AAF112E273C7A1FA9BFA6B834D148373E0AC545AA31CFEEC0EA；本次新增用户授权的 GitHub 交接检查点规则，旧运行快照不追改。
 - 需求基线：[架构修订v0.2](docs/superpowers/specs/2026-11-12-hermes-dispatch-design.md)优先；[原需求](docs/AGIS-开发需求文档-2026-11-11.md)未调整FR保留；[复审报告](docs/reviews/AGIS-项目复审与开发建议-2026-11-11.md)。
 - 实施计划：[Hermes主控/AGIS分发](docs/superpowers/plans/2026-11-12-hermes-dispatch.md)；旧可靠交付顺序已替代。
-- 当前任务：T-102至T-113已完成开发与本地验收；T-114的授权、manifest与独立验收生产接线已验证，真实闭环未执行；根目录TODO是唯一开发状态源，旧编号不用于新实现。
+- 当前任务：T-114阻塞于原生Codex受限沙箱策略兼容性；r3新契约已封存为failed，旧账本未改。仅实际启动Codex 1次，无重试、换人或追加调用。
 - 技术栈：Node.js ESM、Python Hermes bridge、WebView2；不增加运行时依赖。
 - 如何运行：node agis.mjs web --no-open；启动服务和真实模型验证不属于当前基线检查。
-- 如何测试：Node 20.19.5完整723/723通过、0失败/取消/跳过，61.212秒；T-114派发/授权/生产server/调用链定向72/72通过；T-113 Python协议11/11、15/15和容量/状态定向回归继续通过。
-- 最近完成：T-114把生产dispatch runtime接到真实`startServer`监听端口，贯通原生session冻结、admission handshake、binding provisioning、逐次Gateway authority复核和终态撤销。修复Windows路径大小写、父租约/AbortSignal克隆身份及连接文件删除失败时的撤销顺序。no-model真机Gateway探测确认instance `7d317a59df324a02aeb3db0cb0c0d8f0`、profile `default`、`agis` toolset已加载、`yolo=false`、未覆盖模型/工具且未提交prompt。
-- 下一步：使用用户已选择的最小闭环参数（`codex`执行、`claude`独立验收、2次调用、`hello.txt=AGIS_HC11_OK`），在Hermes原会话完成真实工具call/result并签发HC-11证据。
-- 待核验：真实`agis_*` tool call/result、真实执行/验收Agent、成果采用和原会话回传；OS恢复窗口另列T-115。
-- 最新授权：用户要求先推送计划再开始工作；用户授权每阶段测试复核通过后自动提交推送、汇报并连续开发。用户回复“可以”，在当前上下文中确认真实执行Agent使用`codex`；本轮按2次Agent调用上限、最小临时工作区、`claude`独立验收和明确写入范围执行。
-- 本次新增授权：用户明确同意把已审查插件安装到现有Hermes profile。该授权只覆盖插件文件、启用项和插件刷新，不覆盖付费模型调用。
+- 如何测试：上轮Node v24.19.0完整724/724、定向23/23为离线证据。本轮8个冻结关键源文件未变，未重复产品套件；真实r3失败、原Gateway receipt终态和原生CLI tool输出已有证据。
+- 最近完成：r3一次dispatch、两次wait、原会话明确失败汇总；原生rollout直接证实exclude参数均true但exec创建进程拒绝。前后manifest不变、工作区为空。测试服务5201已停止，Codex直接进程退出，短期连接撤销；进程树整体未声称确认。见docs/reviews/2026-11-12-hc11-real-r3-validation.md。
+- 下一步：仅做无模型诊断，逐项对齐真实permission_profile与先前command/exec探针，定位原生受限沙箱兼容性；不放宽权限、不改profile、不追加真实重试。新实测须另行明确新工作。
+- 待核验：具体哪些完整根规则触发原生exec拒绝、可保留现有权限的修复方案；Claude独立验收、成果采用、WebView2和OS恢复均未完成。
+- 历史授权记录：用户要求先推送计划再开始工作；用户授权每阶段测试复核通过后自动提交推送、汇报并连续开发。用户回复“可以”，在当前上下文中确认真实执行Agent使用`codex`；本轮按2次Agent调用上限、最小临时工作区、`claude`独立验收和明确写入范围执行。
+- 历史插件授权：用户明确同意把已审查插件安装到现有Hermes profile。该授权只覆盖插件文件、启用项和插件刷新，不覆盖付费模型调用。
+- 本轮新增授权：本聊天用户明确批准r3：Codex执行1次、Claude验收1次，各最多180000ms，仅hello.txt；已按一次派发执行，Codex失败、Claude依赖阻断。该授权不被扩展为再次调用、修改原生配置或提升权限。
+- 交接入口：[HANDOFF.md](HANDOFF.md)；用户已授权每次阶段交接提交推送当前开发分支；本次上传结果以实际远端核对为准。
 - 最后更新：2026-11-12，Codex。
 
 ## 2026-11-12 — T-114授权与独立验收接线
