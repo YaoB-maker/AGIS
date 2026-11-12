@@ -31,6 +31,83 @@ def save(file, data):
     os.replace(temp, file)
 
 
+class PromptGenerations:
+    """Keep response authority bound to the generation originally shown to the user."""
+    def __init__(self):
+        self.pending = {}
+        self.highest = {}
+
+    @staticmethod
+    def valid_generation(value):
+        return type(value) is int and 0 <= value <= 9007199254740991
+
+    def request(self, pid, kind, generation):
+        if not isinstance(pid, str) or not pid or not self.valid_generation(generation):
+            return False
+        if generation <= self.highest.get(pid, -1):
+            return False
+        self.highest[pid] = generation
+        self.pending[pid] = {"kind": kind, "generation": generation}
+        return True
+
+    def settle(self, pid, generation):
+        if not isinstance(pid, str) or not pid or not self.valid_generation(generation):
+            return False
+        highest = self.highest.get(pid, -1)
+        if generation < highest or (generation == highest and pid not in self.pending):
+            return False
+        self.highest[pid] = generation
+        self.pending.pop(pid, None)
+        return True
+
+    def response(self, command):
+        pid = command.get("prompt_id")
+        generation = command.get("execution_generation")
+        if not isinstance(pid, str) or not self.valid_generation(generation):
+            return None
+        prompt = self.pending.get(pid)
+        if (prompt is None or type(generation) is not type(prompt["generation"])
+                or generation != prompt["generation"]):
+            return None
+        return dict(prompt)
+
+
+async def refresh_prompt_snapshot(client, sid, admission, pending, process_event, emit):
+    """Reconcile a replay gap using the same session, without submitting any input."""
+    receipt = await client.rpc("prompt.receipt", session_id=sid, admission_id=admission)
+    if (not isinstance(receipt, dict) or receipt.get("status") != "started"
+            or not pending.valid_generation(receipt.get("execution_generation"))
+            or receipt.get("admission_id", admission) != admission
+            or receipt.get("session_id", sid) != sid):
+        emit("status", text="原 Hermes 回合暂无可确认执行代次，待回应问题尚未恢复")
+        return False
+    generation = receipt["execution_generation"]
+    snapshot = await client.rpc("session.resume", session_id=sid)
+    if not isinstance(snapshot, dict) or snapshot.get("session_id") != sid:
+        raise RuntimeError("Hermes 快照会话不匹配，未恢复待回应问题")
+    prompts = snapshot.get("prompts")
+    if not isinstance(prompts, list) or any(
+            not isinstance(prompt, dict)
+            or prompt.get("kind") not in ("approval", "clarify")
+            or not isinstance(prompt.get("prompt_id"), str) or not prompt["prompt_id"]
+            or not pending.valid_generation(prompt.get("execution_generation"))
+            or prompt["execution_generation"] != generation
+            or prompt.get("admission_id", admission) != admission
+            for prompt in prompts):
+        emit("status", text="Hermes 快照缺少有效待回应列表，尚未恢复，继续核对")
+        return False
+    live = {prompt["prompt_id"] for prompt in prompts}
+    for pid, prompt in list(pending.pending.items()):
+        if pid not in live:
+            process_event({"session_id": sid, "type": prompt["kind"] + ".settled",
+                           "execution_generation": prompt["generation"], "payload": {"prompt_id": pid}})
+    for prompt in prompts:
+        process_event({"session_id": sid, "type": prompt["kind"] + ".request",
+                       "execution_generation": prompt["execution_generation"], "payload": prompt})
+    emit("status", text="已根据原 Hermes 会话快照核对待回应问题")
+    return True
+
+
 async def run(request):
     # Files are chosen by the Node host, never by model output.
     state_file = Path(request["state_file"])
@@ -99,7 +176,8 @@ async def run(request):
             state["admission_id"] = admission
             save(state_file, state)
         emit("status", text="Hermes 已接收任务，正在处理")
-        pending = {}
+        pending = PromptGenerations()
+        replay = {"needed": False}
         stopping = False
         cancel_at = None
 
@@ -124,18 +202,18 @@ async def run(request):
                     emit("native_delta", text=text)
             elif kind in ("approval.request", "clarify.request"):
                 pid = payload.get("prompt_id")
-                if pid and generation is not None:
-                    pending[pid] = {"kind": kind.split(".")[0], "generation": generation}
-                    emit("native_request", promptId=pid, kind=pending[pid]["kind"],
+                if pending.request(pid, kind.split(".")[0], generation):
+                    emit("native_request", promptId=pid, kind=kind.split(".")[0], executionGeneration=generation,
                          text=(str(payload.get("question") or payload.get("description") or payload.get("text") or "Hermes 需要你的回应")
                                + ("\n" + str(payload["command"]) if payload.get("command") else ""))[:5000],
                          choices=payload.get("choices") or [])
             elif kind in ("approval.settled", "clarify.settled"):
                 pid = payload.get("prompt_id")
-                pending.pop(pid, None)
-                emit("native_settled", promptId=pid)
+                if pending.settle(pid, generation):
+                    emit("native_settled", promptId=pid, executionGeneration=generation)
             elif kind == "session.replay_gap":
-                emit("status", text="Hermes 事件存在缺口，正在以持久回执核对状态")
+                replay["needed"] = True
+                emit("status", text="Hermes 事件存在缺口，正在查询原会话快照")
 
         for prompt in snapshot.get("prompts", []):
             process_event({"session_id": sid, "type": prompt.get("kind", "") + ".request",
@@ -146,6 +224,8 @@ async def run(request):
                 if isinstance(frame, Exception):
                     raise frame
                 process_event(frame.get("params", {}))
+            if replay["needed"]:
+                replay["needed"] = not await refresh_prompt_snapshot(client, sid, admission, pending, process_event, emit)
             while not commands.empty():
                 command = commands.get_nowait()
                 if command.get("type") == "stop" and not stopping:
@@ -155,14 +235,14 @@ async def run(request):
                     emit("status", text="已向本回合发送停止请求，等待 Hermes 确认")
                 elif command.get("type") == "respond" and not stopping:
                     pid = command.get("prompt_id")
-                    prompt = pending.get(pid)
+                    prompt = pending.response(command)
                     if not prompt:
                         emit("response_ack", requestId=command.get("request_id"), ok=False, error="问题已失效，请刷新状态")
                         continue
                     try:
                         answer = str(command.get("answer", ""))
                         await client.rpc(prompt["kind"] + ".respond", session_id=sid,
-                                         execution_generation=prompt["generation"], prompt_id=pid,
+                                         execution_generation=command["execution_generation"], prompt_id=pid,
                                          **({"choice": answer} if prompt["kind"] == "approval" else {"answer": answer}))
                         emit("response_ack", requestId=command.get("request_id"), ok=True)
                     except Exception:

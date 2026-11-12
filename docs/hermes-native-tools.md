@@ -31,3 +31,9 @@ Hermes 源码标注 tools/prompt 在 next session 生效。reload-plugins 的激
 `node --test tests/native-tool-bindings.test.mjs tests/hermes-plugin.test.mjs tests/dispatch-http.test.mjs` 运行主机绑定和真实 Python 客户端到本机 HTTP 的协议测试。Python fixture 的 Hermes context/Gateway authority/worker 为明确的测试替身，不调用模型。另可运行 `python -B -I tests/hermes-plugin-fixture.py` 检查六项插件行为。
 
 完整回归与阶段审查记录见 `docs/reviews/2026-11-12-native-tools-validation.md`。文件取证和 HTTP 来源校验不等于操作系统隔离，不能限制 Hermes 在该工具之外的既有工具行为。
+
+## T-109 结果读取
+
+以 batchId 读取 status，或用 wait 的 after/timeoutMs 续读。resultVersion=0 表示仍活动，终态 resultVersion=1/resultId=batchId:v1 可去重；重复 requestId 或读取不会重派 worker。snapshotVersion/cursor 为单调事件序号，replayGap=true 时以本次任务快照为准，不能假定丢失事件的含义。提供 after 的 wait 可在新进度出现时提前返回；超时只返回状态。
+
+长事件按条数与 UTF-8 字节共同保留。超长结果明确 resultTruncated 并提供持久主机记录的 resultRef，未返回的完整证据仍须由主机读取，不能用摘要预览签发验收。阶段证据见 `docs/reviews/2026-11-12-result-return-validation.md`。

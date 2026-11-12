@@ -9,6 +9,7 @@ import {redactDiagnostics} from './diagnostics.mjs';
 import {workspaceState} from './chat-workspace.mjs';
 
 const controls = new Map();
+const validGeneration=value=>Number.isSafeInteger(value)&&value>=0;
 const PUBLIC_FIELDS={
   native_request:['promptId','kind','text','choices'],
   native_session:['sessionId','model','cwd','profile','gateway'],
@@ -56,7 +57,7 @@ export function createNativeHermesAgent({cwd=process.cwd(),spawnProcess=spawn,in
       try{child=spawnProcess(python,['-I','-X','utf8',script],{cwd,windowsHide:true,env:{...process.env},stdio:['pipe','pipe','pipe']});}
       catch(error){reject(error);return;}
       let buffer='',result=null,stderr='',failure=null,stopTimer;
-      const decoder=new StringDecoder('utf8'),pending=new Map(),questions=new Map();
+      const decoder=new StringDecoder('utf8'),pending=new Map(),questions=new Map(),highestGenerations=new Map(),activePrompts=new Map();
       const send=value=>{if(!child.stdin.destroyed)child.stdin.write(JSON.stringify(value)+'\n');};
       const stop=()=>{send({type:'stop'});stopTimer ||= setTimeout(()=>{failure=Object.assign(new Error('未能确认 Hermes 已停止，请在 Hermes 中核查该会话'),{stopUnconfirmed:true});child.kill();},20000);};
       const control={respond:(promptId,answer)=>new Promise((yes,no)=>{
@@ -66,7 +67,7 @@ export function createNativeHermesAgent({cwd=process.cwd(),spawnProcess=spawn,in
         const nativeAnswer=question.kind==='approval'?question.choices[question.publicChoices.indexOf(answer)]:answer;
         const id=crypto.randomUUID();
         const timer=setTimeout(()=>{pending.delete(id);no(new Error('Hermes 回应回执超时，请核对会话后再操作'));},15000);
-        pending.set(id,{yes,no,timer});send({type:'respond',prompt_id:question.promptId,answer:nativeAnswer,request_id:id});
+        pending.set(id,{yes,no,timer});send({type:'respond',prompt_id:question.promptId,execution_generation:question.executionGeneration,answer:nativeAnswer,request_id:id});
       })};
       controls.set(jobId,control);
       function consume(event){
@@ -76,17 +77,29 @@ export function createNativeHermesAgent({cwd=process.cwd(),spawnProcess=spawn,in
           const p=pending.get(event.requestId);if(p){clearTimeout(p.timer);pending.delete(event.requestId);event.ok?p.yes({ok:true}):p.no(new Error(redactDiagnostics(event.error)));}return;
         }
         if(event.type==='native_request'){
+          if(typeof event.promptId!=='string'||!event.promptId||!validGeneration(event.executionGeneration))return;
+          const highest=highestGenerations.get(event.promptId);
+          if(highest!==undefined&&event.executionGeneration<=highest)return;
+          highestGenerations.set(event.promptId,event.executionGeneration);
+          const prior=activePrompts.get(event.promptId);
+          if(prior){questions.delete(prior);emit({type:'native_settled',promptId:prior});}
           const safe=publicNativeEvent(event);
           safe.choices ||= [];
           safe.choices=safe.choices.map((choice,index,all)=>all.filter(value=>value===choice).length>1?choice+' ['+(index+1)+']':choice);
-          if(safe.promptId!==event.promptId)safe.promptId=crypto.randomUUID();
+          safe.promptId=crypto.randomUUID();
+          activePrompts.set(event.promptId,safe.promptId);
           // Keep original protocol values privately; expose only redacted display values.
           questions.set(safe.promptId,{...event,publicChoices:safe.choices});emit(safe);
           emit({type:'phase',phase:'waiting_user',needsUser:true,reason:'Hermes 需要你的回应'});return;
         }
         if(event.type==='native_settled'){
-          const key=[...questions].find(([,question])=>question.promptId===event.promptId)?.[0]||publicNativeEvent(event).promptId;
-          questions.delete(key);emit({...publicNativeEvent(event),promptId:key});if(!questions.size)emit({type:'phase',phase:'executing',needsUser:false,reason:null});return;
+          if(typeof event.promptId!=='string'||!event.promptId||!validGeneration(event.executionGeneration))return;
+          const highest=highestGenerations.get(event.promptId);
+          if(highest!==undefined&&event.executionGeneration<highest)return;
+          highestGenerations.set(event.promptId,event.executionGeneration);
+          const key=activePrompts.get(event.promptId);
+          if(!key||!questions.has(key))return;
+          questions.delete(key);activePrompts.delete(event.promptId);emit({...publicNativeEvent(event),promptId:key});if(!questions.size)emit({type:'phase',phase:'executing',needsUser:false,reason:null});return;
         }
         if(['native_session','native_delta','log','status'].includes(event.type)){
           emit(publicNativeEvent(event));

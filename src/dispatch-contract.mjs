@@ -7,6 +7,7 @@ import {ADAPTERS,localAdapterHealth} from './adapters/registry.mjs';
 import {prepareTaskPlan} from './task-plan.mjs';
 
 export const DISPATCH_PROTOCOL_VERSION=1;
+export const MAX_DISPATCH_CONTRACT_BYTES=256000;
 const object=value=>value!==null&&typeof value==='object'&&!Array.isArray(value)&&Object.getPrototypeOf(value)===Object.prototype;
 const validId=value=>typeof value==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,149}$/.test(value);
 export function dispatchError(code,message){return Object.assign(new Error(message),{code,statusCode:409});}
@@ -83,11 +84,12 @@ export function prepareDispatch(input,context,{adapters=ADAPTERS}={}){
     for(const id of task.sourceTaskIds){const source=byId.get(id)||context.sourceTasks?.[id];if(!source||source.role!=='execute')fail('invalid_plan','Unknown execution source');if(byId.has(id)){if(!before.has(id))fail('invalid_plan','Verification must depend on its execution source');}else {if(source.controllerWorkId!==context.controllerWorkId||source.status!=='succeeded'||typeof source.manifestHash!=='string'||!source.manifestHash)fail('invalid_plan','Source is not a completed host-owned execution');sourceManifests[id]=source.manifestHash;}}
   }
   const contract={protocolVersion:1,requestId:input.requestId,controllerWorkId:context.controllerWorkId,sessionId:context.sessionId,admissionId:context.admissionId,workspaceRoot:root,authorization:structuredClone(approval),sourceManifests,tasks};
+  if(Buffer.byteLength(JSON.stringify(contract))>MAX_DISPATCH_CONTRACT_BYTES)fail('contract_too_large','Contract exceeds the wire limit; split tasks without reducing the authorized acceptance');
   return {...contract,fingerprint:createHash('sha256').update(JSON.stringify(stable(contract))).digest('hex')};
 }
 
 export function dispatchCapabilities({adapters=ADAPTERS,inspect=localAdapterHealth}={}){
-  return {protocolVersion:1,maxTasks:4,selection:'explicit_authorized_adapter',adapters:adapters.filter(a=>a.roleCapabilities?.some(role=>['execute','verify'].includes(role))).map(a=>{
+  return {protocolVersion:1,maxTasks:4,maxContractBytes:MAX_DISPATCH_CONTRACT_BYTES,selection:'explicit_authorized_adapter',adapters:adapters.filter(a=>a.roleCapabilities?.some(role=>['execute','verify'].includes(role))).map(a=>{
     let health;try{health=inspect(a);}catch{health=null;}
     return {id:a.id,roles:[...a.roleCapabilities],strengths:[...(a.strengths||[])],nativeDispatch:a.nativeDispatch?structuredClone(a.nativeDispatch):{supported:false},installation:{status:health?.installation?.status||'unknown'},connection:{status:'untested'},actualCall:{status:'untested'},identityVerified:false,modelId:null,accountId:null};
   })};

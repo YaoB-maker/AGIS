@@ -83,14 +83,14 @@
   结果: PASS
   证据: docs/reviews/2026-11-12-native-tools-validation.md
 
-- [ ] T-109 将进度与结果回传原Hermes调用链
+- [x] T-109 将进度与结果回传原Hermes调用链
   类型: 开发
   依赖: T-108
   文件: 工具薄客户端, src/dispatch.mjs, src/native-hermes.mjs, tests/
   验收: HD-06/08；HC-04；有界wait可续读，不新增prompt/会话，失败交Hermes决策
   验证: wait超时、事件缺口、重复结果、待用户问题与终态协议测试
-  结果: 未执行
-  证据: 待生成
+  结果: PASS
+  证据: docs/reviews/2026-11-12-result-return-validation.md
 
 - [ ] T-110 恢复父子任务和目录/回执绑定
   类型: 开发

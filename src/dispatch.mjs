@@ -14,6 +14,8 @@ const terminal=new Set(['succeeded','failed','cancelled','execution_unknown']);
 const copy=value=>structuredClone(value);
 function stable(value){if(Array.isArray(value))return value.map(stable);if(value&&typeof value==='object')return Object.fromEntries(Object.keys(value).sort().map(key=>[key,stable(value[key])]));return value;}
 const digest=value=>crypto.createHash('sha256').update(JSON.stringify(stable(value))).digest('hex');
+const bytes=value=>Buffer.byteLength(JSON.stringify(value));
+const preview=value=>typeof value==='string'?Buffer.from(value).subarray(0,8000).toString('utf8'):null;
 function clean(value,depth=0){
   if(depth>12)return '[truncated]';
   if(typeof value==='string')return redactDiagnostics(value).slice(0,30000);
@@ -47,6 +49,7 @@ export function createDispatchService({cwd,adapters=ADAPTERS,executeTask=execute
     batch.eventSequence=(batch.eventSequence||0)+1;
     batch.events.push({eventId:batch.eventSequence,time:stamp(),type,...data});
     batch.events=batch.events.slice(-200);batch.updatedAt=stamp();
+    while(batch.events.length&&bytes(batch.events)>256000)batch.events.shift();
   };
   try{
     for(const batch of Object.values(state.batches)){
@@ -75,7 +78,24 @@ export function createDispatchService({cwd,adapters=ADAPTERS,executeTask=execute
   }
   function view(batch,after=0){
     if(!Number.isSafeInteger(after)||after<0)throw dispatchError('invalid_request','Invalid event cursor');
-    return copy({...batch,events:batch.events.filter(e=>e.eventId>after),cursor:batch.eventSequence});
+    if(after>batch.eventSequence)throw dispatchError('invalid_cursor','Cursor is ahead of the authoritative snapshot');
+    const retained=batch.events.slice(-200);
+    while(retained.length&&bytes(retained)>256000)retained.shift();
+    const firstEventId=retained[0]?.eventId??batch.eventSequence+1,completed=terminal.has(batch.status);
+    const snapshot=copy({...batch,events:retained.filter(e=>e.eventId>after),cursor:batch.eventSequence,snapshotVersion:batch.eventSequence,firstEventId,replayGap:after<firstEventId-1,resultVersion:completed?1:0,resultId:completed?batch.batchId+':v1':null,needsUser:batch.tasks.some(t=>t.status==='running'&&t.workerState?.needsUser===true)});
+    for(const task of snapshot.tasks)if(task.result&&bytes(task.result)>64000){
+      const full=task.result;
+      task.resultRef={kind:'dispatch_state_result',batchId:batch.batchId,taskId:task.id,sha256:digest(full),byteLength:bytes(full)};
+      task.resultTruncated=true;
+      task.result={status:preview(full.status),summary:preview(full.summary),error:preview(full.error),failure:full.failure?{category:preview(full.failure.category),retryable:full.failure.retryable===true,reason:preview(full.failure.reason),blockedAt:preview(full.failure.blockedAt)}:null};
+    }
+    // Older records may predate contract limits. Preserve their full source record,
+    // return explicit references rather than an unreadable or silently incomplete wire body.
+    if(bytes(snapshot)>1500000){
+      snapshot.contractOmitted=true;snapshot.contractRef={kind:'dispatch_state_contract',batchId:batch.batchId,sha256:digest(batch.contract)};delete snapshot.contract;
+      for(const task of snapshot.tasks)for(const key of ['goal','title','allowedPaths','acceptance'])delete task[key];
+    }
+    return snapshot;
   }
   function update(id,work){const next=copy(state);work(next.batches[id],next);persist(next);}
   function releaseUnstarted(batch,next,status,reason){
@@ -149,7 +169,14 @@ export function createDispatchService({cwd,adapters=ADAPTERS,executeTask=execute
           catch{/* Persistence failure retains the service gate. Cancellation must still reach the runner. */}
           taskControl.abort(new Error('task_budget_exhausted'));
         },task.budgetMs);
-        result=await executeTask({task:copy(task),contract:copy(batch.contract),signal:combined,adapters,resolveIdentity});
+        const onState=value=>{
+          if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(key=>!['status','message'].includes(key))||!['running','waiting_user'].includes(value.status)||value.message!==undefined&&typeof value.message!=='string')throw dispatchError('invalid_worker_state','A structured host worker state is required');
+          const current=state.batches[id].tasks.find(t=>t.id===task.id);
+          if(combined.aborted||current.status!=='running'||current.attemptId!==attemptId)return;
+          const workerState={status:value.status,needsUser:value.status==='waiting_user',message:typeof value.message==='string'?redactDiagnostics(value.message).slice(0,10000):'',continuation:value.status==='waiting_user'?'native_agent':null};
+          update(id,b=>{b.tasks.find(t=>t.id===task.id).workerState=workerState;event(b,'worker_state',{taskId:task.id,...workerState});});
+        };
+        result=await executeTask({task:copy(task),contract:copy(batch.contract),signal:combined,adapters,resolveIdentity,onState});
         if(!result||typeof result!=='object')throw Error('Executor returned no structured result');
       }catch(error){
         // Once a call may have started, absence of an exit receipt is not proof it stopped.
@@ -212,10 +239,12 @@ export function createDispatchService({cwd,adapters=ADAPTERS,executeTask=execute
       queue();return {accepted:true,...view(batch)};
     },
     get(context,id,{after=0}={}){return view(owned(context,id),after);},
-    async wait(context,id,{after=0,timeoutMs=1000}={}){
+    async wait(context,id,options={}){
+      const {after=0,timeoutMs=1000}=options;
       if(!Number.isSafeInteger(timeoutMs)||timeoutMs<0||timeoutMs>30000)throw dispatchError('invalid_request','Wait must be between 0 and 30000 ms');
+      view(owned(context,id),after);
       const until=Date.now()+timeoutMs;
-      while(true){const batch=owned(context,id);if(terminal.has(batch.status)||Date.now()>=until)return view(batch,after);await new Promise(r=>setTimeout(r,Math.min(10,until-Date.now())));}
+      while(true){const batch=owned(context,id);if(terminal.has(batch.status)||Date.now()>=until||Object.hasOwn(options,'after')&&batch.eventSequence>after)return view(batch,after);await new Promise(r=>setTimeout(r,Math.min(10,until-Date.now())));}
     },
     cancel(context,id){
       const batch=owned(context,id);if(terminal.has(batch.status))return view(batch);

@@ -26,7 +26,7 @@ function fixture(t,handler){
 
 test('原生审批公开事件只保留允许字段并脱敏，不泄漏原始命令参数',async t=>{
   const f=fixture(t,(c,send,close)=>{if(c.message){
-    send({type:'native_request',promptId:'p-safe',kind:'approval',text:'run --api_key=synthetic-private-value',choices:['allow','deny'],debug:'Bearer synthetic-private-value'});
+    send({type:'native_request',promptId:'p-safe',executionGeneration:1,kind:'approval',text:'run --api_key=synthetic-private-value',choices:['allow','deny'],debug:'Bearer synthetic-private-value'});
     send({type:'result',ok:true,text:'done',outcome:'completed'});close();
   }});
   await f.agent.handle('test safe public approval',f.emit,{jobId:'public-safe'});
@@ -53,15 +53,15 @@ test('原生入口仅传用户请求和持久标识，不覆盖 Hermes 模型工
 
 test('澄清回应限定当前工作和有效问题，等待原生回应回执',async t=>{
   const f=fixture(t,(c,send,close)=>{
-    if(c.message)send({type:'native_request',promptId:'p1',kind:'clarify',text:'选择目录',choices:[]});
-    if(c.type==='respond'){send({type:'response_ack',requestId:c.request_id,ok:true});send({type:'native_settled',promptId:'p1'});send({type:'result',ok:true,text:'继续',outcome:'completed'});close();}
+    if(c.message)send({type:'native_request',promptId:'p1',executionGeneration:1,kind:'clarify',text:'选择目录',choices:[]});
+    if(c.type==='respond'){send({type:'response_ack',requestId:c.request_id,ok:true});send({type:'native_settled',promptId:'p1',executionGeneration:1});send({type:'result',ok:true,text:'继续',outcome:'completed'});close();}
   });
   const work=f.agent.handle('开始',f.emit,{jobId:'clarify'});
   await new Promise(r=>setTimeout(r,0));
   await assert.rejects(respondNative('other','p1','x'),/已结束/);
   await assert.rejects(respondNative('clarify','wrong','x'),/无效/);
   assert.ok(f.events.some(e=>e.type==='phase'&&e.needsUser));
-  assert.deepEqual(await respondNative('clarify','p1','D:\\目标'),{ok:true});await work;
+  assert.deepEqual(await respondNative('clarify',f.events.find(e=>e.type==='native_request').promptId,'D:\\目标'),{ok:true});await work;
 });
 
 test('停止只发送控制消息，等原生终态后完成取消',async t=>{
@@ -81,12 +81,12 @@ test('连接丢失不自动重发、也不把文本或中间事件认作完成',
 
 test('权限回应仅允许 Hermes 原请求提供的选项，不扩大权限',async t=>{
   const f=fixture(t,(c,send,close)=>{
-    if(c.message)send({type:'native_request',promptId:'permit',kind:'approval',text:'只读工具',choices:['once','deny']});
+    if(c.message)send({type:'native_request',promptId:'permit',executionGeneration:1,kind:'approval',text:'只读工具',choices:['once','deny']});
     if(c.type==='respond'){assert.equal(c.answer,'once');send({type:'response_ack',requestId:c.request_id,ok:true});send({type:'result',ok:true,text:'通过',outcome:'completed'});close();}
   });
   const work=f.agent.handle('检查',f.emit,{jobId:'approval'});await new Promise(r=>setTimeout(r,0));
-  await assert.rejects(respondNative('approval','permit','always'),/选择无效/);
-  await respondNative('approval','permit','once');await work;
+  await assert.rejects(respondNative('approval',f.events.find(e=>e.type==='native_request').promptId,'always'),/选择无效/);
+  await respondNative('approval',f.events.find(e=>e.type==='native_request').promptId,'once');await work;
 });
 
 test('停止未确认时工作记录为中断并要求核查，不冒称已经停止',async t=>{
@@ -111,4 +111,55 @@ test('不同工作区使用不同原生会话绑定，目录以独立字段传�
   assert.equal(requests[0].workspace_path,fs.realpathSync.native(a));assert.equal(requests[1].workspace_path,fs.realpathSync.native(b));
   assert.notEqual(requests[0].binding_file,requests[1].binding_file);
   assert.deepEqual(fs.readdirSync(a),[]);assert.deepEqual(fs.readdirSync(b),[]);
+});
+
+test('同代次问题事件幂等且公开标识不暴露原生标识或generation',async t=>{
+ const f=fixture(t,(c,send)=>{if(c.message){const event={type:'native_request',promptId:'raw-prompt',executionGeneration:101,kind:'clarify',text:'选择目录',choices:[]};send(event);send(event);}});
+ const work=f.agent.handle('fixture',f.emit,{jobId:'deduplicated'});
+ try{await new Promise(r=>setTimeout(r,0));const questions=f.events.filter(e=>e.type==='native_request');assert.equal(questions.length,1);assert.notEqual(questions[0].promptId,'raw-prompt');assert.equal(questions[0].executionGeneration,undefined);}
+ finally{f.send({type:'result',ok:true,text:'fixture',outcome:'completed'});f.close();await work;}
+});
+
+test('复用原生promptId的新代次拒绝旧回应，旧settled不能清新问题',async t=>{
+ const f=fixture(t,(c,send)=>{if(c.message)send({type:'native_request',promptId:'reused',executionGeneration:10,kind:'approval',text:'旧请求',choices:['once','deny']});if(c.type==='respond')send({type:'response_ack',requestId:c.request_id,ok:true});});
+ const work=f.agent.handle('fixture',f.emit,{jobId:'generation-bound'});
+ try{
+  await new Promise(r=>setTimeout(r,0));const old=f.events.find(e=>e.type==='native_request').promptId;
+  f.send({type:'native_request',promptId:'reused',executionGeneration:11,kind:'approval',text:'新请求',choices:['once','deny']});
+  const current=f.events.filter(e=>e.type==='native_request').at(-1).promptId;assert.notEqual(old,current);
+  await assert.rejects(respondNative('generation-bound',old,'once'),/无效/);
+  f.send({type:'native_settled',promptId:'reused',executionGeneration:10});
+  assert.deepEqual(f.events.filter(e=>e.type==='native_settled').map(e=>e.promptId),[old]);
+  await respondNative('generation-bound',current,'once');const response=f.commands.find(c=>c.type==='respond');assert.equal(response.prompt_id,'reused');assert.equal(response.execution_generation,11);
+  f.send({type:'native_settled',promptId:'reused',executionGeneration:11});f.send({type:'native_settled',promptId:'reused',executionGeneration:11});
+  assert.deepEqual(f.events.filter(e=>e.type==='native_settled').map(e=>e.promptId),[old,current]);
+  f.send({type:'native_request',promptId:'reused',executionGeneration:11,kind:'approval',text:'重复新请求',choices:['once','deny']});
+  assert.equal(f.events.filter(e=>e.type==='native_request').length,2);
+  await assert.rejects(respondNative('generation-bound',current,'once'),/无效/);
+ }finally{f.send({type:'result',ok:true,text:'fixture',outcome:'completed'});f.close();await work;}
+});
+
+test('缺失execution generation的问题不能获得可回应的公开标识',async t=>{
+ const f=fixture(t,(c,send,close)=>{if(c.message){send({type:'native_request',promptId:'unbound',kind:'clarify',text:'fixture',choices:[]});send({type:'result',ok:true,text:'fixture',outcome:'completed'});close();}});
+ await f.agent.handle('fixture',f.emit,{jobId:'unbound'});assert.equal(f.events.some(e=>e.type==='native_request'),false);
+});
+
+test('首次乱序旧代次不能覆盖当前问题，先settled的代次不会复活',async t=>{
+ const f=fixture(t,(c,send)=>{if(c.type==='respond')send({type:'response_ack',requestId:c.request_id,ok:true});});
+ const work=f.agent.handle('fixture',f.emit,{jobId:'out-of-order'});
+ try{
+  const request=(generation)=>f.send({type:'native_request',promptId:'same',executionGeneration:generation,kind:'clarify',text:'fixture',choices:[]});
+  request(2);const current=f.events.find(e=>e.type==='native_request').promptId;
+  request(1);assert.equal(f.events.filter(e=>e.type==='native_request').length,1);
+  f.send({type:'native_settled',promptId:'same',executionGeneration:1});await respondNative('out-of-order',current,'fixture');
+  assert.equal(f.commands.find(c=>c.type==='respond').execution_generation,2);
+  f.send({type:'native_settled',promptId:'same',executionGeneration:3});request(3);request(2);request(0);
+  assert.equal(f.events.filter(e=>e.type==='native_request').length,1);await assert.rejects(respondNative('out-of-order',current,'fixture'),/无效/);
+  request(4);assert.equal(f.events.filter(e=>e.type==='native_request').length,2);
+  for(const generation of ['5','opaque',true,-1,Number.MAX_SAFE_INTEGER+1])request(generation);
+  assert.equal(f.events.filter(e=>e.type==='native_request').length,2);
+  f.send({type:'native_settled',promptId:'settled-first',executionGeneration:5});
+  for(const generation of [4,5])f.send({type:'native_request',promptId:'settled-first',executionGeneration:generation,kind:'clarify',text:'fixture',choices:[]});
+  assert.equal(f.events.filter(e=>e.type==='native_request').length,2);
+ }finally{f.send({type:'result',ok:true,text:'fixture',outcome:'completed'});f.close();await work;}
 });

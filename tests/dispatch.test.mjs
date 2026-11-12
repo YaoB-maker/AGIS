@@ -64,6 +64,64 @@ test('bounded wait only returns progress and never cancels or dispatches again',
   const afterCursor=s.get(f.context,a.batchId,{after:before.cursor});assert.equal(afterCursor.events.length,0);
   gate.resolve();assert.equal((await done(s,f.context,a.batchId)).status,'succeeded');
 });
+
+test('terminal result versions remain stable across duplicate reads and service restart',async t=>{
+  const f=fixture(t),s=f.open(),r=s.submit(f.input,f.context);
+  assert.equal(r.resultVersion,0);assert.equal(r.resultId,null);
+  const result=await done(s,f.context,r.batchId);
+  assert.equal(result.resultVersion,1);assert.equal(result.resultId,r.batchId+':v1');
+  assert.deepEqual(s.get(f.context,r.batchId),result);
+  await s.close();const next=f.open();assert.deepEqual(next.get(f.context,r.batchId),result);assert.equal(f.calls(),1);
+});
+
+test('trimmed event replay exposes the authoritative snapshot and rejects a future cursor',async t=>{
+  const f=fixture(t),gate=deferred(),started=deferred();
+  const s=f.open({executeTask:async({onState})=>{for(let i=0;i<205;i++)onState({status:'running',message:'fixture progress '+i});started.resolve();await gate.promise;return {status:'ok'};}});
+  const r=s.submit(f.input,f.context);
+  try{
+    await started.promise;const progress=s.get(f.context,r.batchId,{after:0});
+    assert.equal(progress.replayGap,true);assert.equal(progress.events.length,200);assert.equal(progress.tasks[0].workerState.message,'fixture progress 204');
+    assert.equal(progress.snapshotVersion,progress.cursor);assert.ok(progress.firstEventId>1);
+    assert.throws(()=>s.get(f.context,r.batchId,{after:progress.cursor+1}),e=>e.code==='invalid_cursor');
+  }finally{gate.resolve();await done(s,f.context,r.batchId);}
+});
+
+test('cursor wait returns structured worker waiting state without inferring it from text or ending work',async t=>{
+  const f=fixture(t),gate=deferred(),started=deferred();let notify,calls=0;
+  const s=f.open({executeTask:async({onState})=>{calls++;notify=onState;started.resolve();await gate.promise;return {status:'ok'};}});
+  const r=s.submit(f.input,f.context);await started.promise;const before=s.get(f.context,r.batchId);
+  const waiting=s.wait(f.context,r.batchId,{after:before.cursor,timeoutMs:1000});
+  try{
+    notify({status:'waiting_user',message:'Please answer in the native agent'});
+    const progress=await waiting;assert.equal(progress.status,'running');assert.equal(progress.needsUser,true);assert.equal(progress.resultVersion,0);assert.equal(calls,1);
+    notify({status:'running',message:'waiting_user is only text here'});assert.equal(s.get(f.context,r.batchId).needsUser,false);
+    assert.throws(()=>notify({status:'looks blocked'}),e=>e.code==='invalid_worker_state');
+  }finally{gate.resolve();await done(s,f.context,r.batchId);}
+});
+
+test('large UTF-8 event history and terminal results remain readable within the Python wire limit',async t=>{
+  const f=fixture(t),s=f.open({executeTask:async({onState})=>{for(let i=0;i<205;i++)onState({status:'running',message:'进度'.repeat(5000)});return {status:'ok',summary:'complete fixture',evidence:{commands:Array(100).fill('证据'.repeat(5000))}};}});
+  const receipt=s.submit(f.input,f.context),result=await done(s,f.context,receipt.batchId);
+  assert.ok(Buffer.byteLength(JSON.stringify(result))<2_000_000);
+  assert.equal(result.replayGap,true);assert.equal(result.tasks[0].resultTruncated,true);
+  assert.equal(result.tasks[0].resultRef.kind,'dispatch_state_result');assert.equal(result.resultVersion,1);
+  assert.equal(s.get(f.context,receipt.batchId).resultId,result.resultId);
+});
+
+test('oversized original contracts reject before starting rather than silently dropping acceptance',t=>{
+  const f=fixture(t),s=f.open(),acceptance=Array.from({length:30},(_,i)=>String(i)+'验收'.repeat(3000));
+  assert.throws(()=>s.submit({...f.input,tasks:[{...f.task,acceptance}]},f.context),e=>e.code==='contract_too_large');
+  assert.equal(f.calls(),0);
+});
+
+test('old terminal records with oversized event windows are bounded on read without discarding source evidence',async t=>{
+  const f=fixture(t),s=f.open(),receipt=s.submit(f.input,f.context);await done(s,f.context,receipt.batchId);await s.close();
+  const file=path.join(f.cwd,'.agis','dispatch','state.json'),state=JSON.parse(fs.readFileSync(file,'utf8')),batch=state.batches[receipt.batchId];
+  batch.eventSequence=200;batch.events=Array.from({length:200},(_,index)=>({eventId:index+1,type:'worker_state',message:'旧进度'.repeat(3000)}));
+  fs.writeFileSync(file,JSON.stringify(state));const reopened=f.open(),result=reopened.get(f.context,receipt.batchId);
+  assert.ok(Buffer.byteLength(JSON.stringify(result))<2_000_000);assert.equal(result.replayGap,true);assert.ok(result.firstEventId>1);
+  assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).batches[receipt.batchId].events.length,200);assert.equal(f.calls(),1);
+});
 test('cancel queued never starts, and running cancel retains the slot until actual cleanup',async t=>{
   const f=fixture(t),gate=deferred(),clean=deferred();let calls=0;
   const s=f.open({executeTask:async({signal})=>{calls++;gate.resolve();await new Promise(r=>signal.addEventListener('abort',r,{once:true}));await clean.promise;return {status:'cancelled',summary:'stopped'};}});

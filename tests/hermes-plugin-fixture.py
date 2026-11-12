@@ -93,9 +93,30 @@ def integration(endpoint, token, cwd):
     print(json.dumps(results))
 
 
+def result_integration(endpoint, config, cwd):
+    ctx = Context(cwd)
+    plugin.register(ctx)
+    plugin.connection = lambda: {"endpoint": endpoint, "toolToken": config["token"]}
+    plugin.bound_route = lambda: "gui:session1"
+    def invoke(op, args):
+        return json.loads(ctx.tools["agis_" + op]["handler"](args, task_id="hosttask1", session_id="native1"))
+    receipt = invoke("dispatch", config["input"])
+    batch = receipt["batchId"]
+    for _ in range(50):
+        result = invoke("wait", {"batchId": batch, "timeoutMs": 100})
+        if result.get("resultVersion") == 1:
+            break
+    # Explicitly simulate a caller rereading after losing the first response.
+    print(json.dumps([receipt, result, invoke("status", {"batchId": batch}),
+                      invoke("dispatch", config["input"]), invoke("status", {"batchId": batch})]))
+
+
 if __name__ == "__main__":
-    if len(sys.argv) == 5 and sys.argv[1] == "--integration":
+    if len(sys.argv) == 5 and sys.argv[1] in ("--integration", "--results"):
         config = json.loads(sys.stdin.read())
-        integration(sys.argv[2], config["token"], sys.argv[3])
+        if sys.argv[1] == "--integration":
+            integration(sys.argv[2], config["token"], sys.argv[3])
+        else:
+            result_integration(sys.argv[2], config, sys.argv[3])
     else:
         unittest.main()

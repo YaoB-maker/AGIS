@@ -95,3 +95,11 @@
 - 交付Hermes原生插件包、主机binding和HTTP工具入口，无新增依赖。来源逐调用读取，session/admission/epoch/generation漂移拒绝，不从模型参数授权。
 - 独立审查两项（撤销竞态、冻结usage）先复现后修复并复核。定向26通过，完整620通过，0失败/取消/跳过，53.7秒。
 - 证据docs/reviews/2026-11-12-native-tools-validation.md。未配置真实resolver、未安装/启用Hermes插件、未调用模型；默认503保持。推送后继续T-109。
+
+## 2026-11-12 — T-109 结果读取与问题代次
+
+- 回执稳定终态版本、事件缺口和权威快照；显式after的wait可进度返回，不重派、不取消。
+- 新旧长事件均有界wire view；超长结果明确预览与持久引用，原标准不裁，原脱敏证据保留。
+- Node/Python严格问题代次绑定，旧答拒绝，gap恢复先核原admission。主审发现低代次乱序、gap跨回合风险，均先RED再修；独立审查长输出及旧记录边界也已修复复核。
+- 完整632通过，0失败/取消/跳过，54.2秒；Python协议11项、Node原生13项。证据docs/reviews/2026-11-12-result-return-validation.md。
+- 未接真实模型；初始重启快照admission筛选留T-110即刻处理，不称整体真实接通。
