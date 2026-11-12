@@ -47,7 +47,15 @@ export async function runNativeDispatch({task,authorization,resolveIdentity,adap
   if(signal?.aborted)return {...reject('cancelled_before_start','Cancelled before native invocation'),cancelled:true};
   invocation.startedAt=new Date().toISOString();
   try{
-    const prompt=role==='verify'?renderVerificationPrompt(task):renderTaskPrompt(task);
+    const windowsWritingGuidance = process.platform === 'win32' && task.adapterId === 'codex'
+      ? [
+        'Windows PowerShell 文件写入优先使用 Set-Content 等标准 cmdlet；受限语言模式可能拒绝 .NET 静态文件方法。',
+        '按本任务指定的路径和内容使用 -LiteralPath；按验收要求选择 -Encoding，需要无末尾换行时使用 -NoNewline。',
+        '仅含 ASCII 字符的内容可以使用 -Encoding ascii；包含中文等字符时按任务要求选择 UTF-8 编码并核对 BOM。',
+        '遇到权限拒绝时按原契约报告具体错误。',
+      ].join('\n')
+      : '';
+    const prompt=role==='verify'?renderVerificationPrompt(task):renderTaskPrompt(task,windowsWritingGuidance);
     const options={prompt,cwd:task.cwd,timeoutMs:task.budgetMs,signal};
     // New dispatch inherits the existing CLI's permission policy; legacy adapter defaults remain separate.
     if(task.adapterId==='claude')options.permissionMode=null;

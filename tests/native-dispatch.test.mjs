@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {runNativeDispatch} from '../src/adapters/native-dispatch.mjs';
 import {runManaged} from '../src/process.mjs';
+import {renderTaskPrompt,renderVerificationPrompt} from '../src/contract.mjs';
 
 const task={id:'t1',adapterId:'codex',role:'execute',title:'fixture',goal:'Implement explicitly approved fixture only',cwd:process.cwd(),budgetMs:2000,allowedPaths:['src'],acceptance:['fixture check']};
 const identity={adapterId:'codex',identityVerified:true,source:'host_bound_native',observationId:'native-observation',modelId:'host-model',providerId:'host-provider',accountId:'host-account'};
@@ -77,4 +78,44 @@ test('cancel interrupts a stalled identity resolver before the native call start
   const outcome=await Promise.race([work,new Promise(r=>setTimeout(()=>r('still waiting'),80))]);
   resolve(null);await work;
   assert.notEqual(outcome,'still waiting');assert.equal(outcome.reason,'cancelled_before_start');assert.equal(calls,0);
+});
+
+test('Windows Codex execution receives file-writing guidance while other native prompts keep their contracts',async()=>{
+  const originalPlatform=Object.getOwnPropertyDescriptor(process,'platform');
+  const cases=[
+    {platform:'win32',adapterId:'codex',role:'execute',guidance:true},
+    {platform:'linux',adapterId:'codex',role:'execute',guidance:false},
+    {platform:'win32',adapterId:'claude',role:'execute',guidance:false},
+    {platform:'win32',adapterId:'codex',role:'verify',guidance:false},
+    {platform:'win32',adapterId:'claude',role:'verify',guidance:false},
+  ];
+  try{
+    for(const entry of cases){
+      Object.defineProperty(process,'platform',{...originalPlatform,value:entry.platform});
+      const input={...task,adapterId:entry.adapterId,role:entry.role,allowedPaths:['report.txt']};
+      let prompt;
+      await runNativeDispatch({
+        task:input,
+        authorization:{verificationPolicy:'session'},
+        adapters:[makeAdapter(entry.adapterId,async options=>{
+          prompt=options.prompt;
+          return {ok:true,text:'fixture'};
+        })],
+      });
+      if(entry.guidance){
+        assert.match(prompt,/Set-Content/);
+        assert.match(prompt,/-LiteralPath/);
+        assert.match(prompt,/-NoNewline/);
+        assert.match(prompt,/-Encoding/);
+        assert.match(prompt,/受限语言模式/);
+        assert.match(prompt,/权限拒绝/);
+        assert.doesNotMatch(prompt,/hello\.txt|AGIS_HC11_OK/);
+      }else{
+        const expected=entry.role==='verify'?renderVerificationPrompt(input):renderTaskPrompt(input);
+        assert.equal(prompt,expected);
+      }
+    }
+  }finally{
+    Object.defineProperty(process,'platform',originalPlatform);
+  }
 });

@@ -361,3 +361,42 @@ test('stale lock recovery cannot unlink a new owner acquired by a competing open
   try{first=openDispatchStore(f.cwd);assert.equal(contender,null,'only one opener may own the dispatch store');}
   finally{fs.unlinkSync=unlink;first?.close();contender?.close();}
 });
+
+for(const entry of [
+  {verdict:'pass',ok:true,expected:'pass'},
+  {verdict:'fail',ok:true,expected:'failed'},
+  {verdict:'unknown',ok:true,expected:'failed'},
+  {verdict:null,ok:true,expected:'failed'},
+  {verdict:'pass',ok:false,expected:'failed'},
+]){
+  test('default native dispatch preserves only valid independent verdicts: '+JSON.stringify(entry),async t=>{
+    const f=fixture(t);
+    const verify={...f.task,id:'v1',role:'verify',adapterId:'reviewer',dependsOn:['t1'],sourceTaskIds:['t1']};
+    const adapters=[
+      {id:'writer',roleCapabilities:['execute'],nativeDispatch:{supported:true},run:async()=>{
+        fs.writeFileSync(path.join(f.workspace,'src/out.mjs'),'original');
+        return {ok:true,text:JSON.stringify({status:'ok',summary:'created file'})};
+      }},
+      {id:'reviewer',roleCapabilities:['verify'],nativeDispatch:{supported:true},run:async()=>{
+        assert.equal(fs.readFileSync(path.join(f.workspace,'src/out.mjs'),'utf8'),'original');
+        const report={status:'ok',summary:'checked file',reason:'raw bytes match acceptance'};
+        if(entry.verdict!==null)report.verdict=entry.verdict;
+        return {ok:entry.ok,text:'Inspection completed.\n'+JSON.stringify(report)};
+      }},
+    ];
+    const context={...f.context,authorization:{...f.context.authorization,
+      verificationPolicy:'session',allowedAdapters:['writer','reviewer']}};
+    const service=f.open({adapters,executeTask:undefined});
+    const receipt=service.submit({...f.input,tasks:[f.task,verify]},context);
+    const result=await done(service,context,receipt.batchId);
+    assert.equal(result.verificationStatus,entry.expected);
+    assert.equal(result.status,entry.expected==='pass'?'succeeded':'failed');
+    if(entry.ok&&['pass','fail'].includes(entry.verdict)){
+      assert.equal(result.tasks[1].result.verdict,entry.verdict);
+      assert.equal(result.tasks[1].result.reason,'raw bytes match acceptance');
+      assert.match(result.verification.reason,/raw bytes match acceptance/);
+    }
+    assert.equal(result.verification.beforeHash,result.verification.afterHash);
+    assert.deepEqual(result.verification.changedFiles,[]);
+  });
+}

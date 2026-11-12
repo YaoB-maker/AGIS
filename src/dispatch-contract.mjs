@@ -34,7 +34,7 @@ export function prepareDispatch(input,context,{adapters=ADAPTERS}={}){
   const approval=context.authorization;
   if(!validId(approval.id)||!Number.isSafeInteger(approval.revision)||approval.revision<1||typeof approval.policyHash!=='string'||!approval.policyHash)fail('invalid_context','Invalid host authorization snapshot');
   if(input.authorizationId!==approval.id)fail('authorization_mismatch','Authorization does not match host context');
-  let root;try{root=fs.realpathSync(context.workspaceRoot);if(!fs.statSync(root).isDirectory())throw Error();}catch{fail('invalid_context','Workspace is unavailable');}
+  let root;try{root=fs.realpathSync.native(context.workspaceRoot);if(!fs.statSync(root).isDirectory())throw Error();}catch{fail('invalid_context','Workspace is unavailable');}
   const allowedAdapters=strings(approval.allowedAdapters,'authorized adapters');
   const allowedPaths=strings(approval.allowedPaths,'authorized paths').map(scope);
   const acceptance=strings(approval.acceptance,'authorized acceptance');

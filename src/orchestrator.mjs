@@ -113,7 +113,12 @@ export async function executeAll({ tasks, adapter, concurrency = 2, log = () => 
       }
       if (!res || typeof res !== 'object') res = { ok: false, text: '', error: '执行器没有返回结果对象' };
       res = sanitizeExecutionResult(res);
-      const result = makeResult({ ...extractResult(res), durationMs: Number(res.durationMs) || 0 });
+      const extracted = extractResult(res);
+      const result = makeResult({ ...extracted, durationMs: Number(res.durationMs) || 0 });
+      if (task.role === 'verify' && result.status === TASK_STATUS.OK && ['pass', 'fail'].includes(extracted.verdict)) {
+        result.verdict = extracted.verdict;
+        result.reason = typeof extracted.reason === 'string' ? extracted.reason.trim() : '';
+      }
       result.execution = { ok: res.ok === true, error: res.error || null, raw: res.raw ?? null,
         cancelled: Boolean(res.cancelled), timedOut: Boolean(res.timedOut), interrupted: Boolean(res.interrupted) };
       if (before) {

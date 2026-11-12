@@ -23,3 +23,19 @@ test('capabilities report unknown identity/login separately and never execute/pr
 
 test('task goal must be a bounded string, never object-coerced',t=>{const {context,input}=fixture(t);for(const goal of [{unexpected:true},null,'short','x'.repeat(30001)])reject(()=>prepareDispatch({...input,tasks:[{...input.tasks[0],goal}]},context,{adapters:catalog}),'invalid_request');});
 test('external verified source manifest is frozen into the contract and fingerprint',t=>{const {context,input}=fixture(t);const source={role:'execute',controllerWorkId:context.controllerWorkId,status:'succeeded',manifestHash:'manifest-1'};context.sourceTasks={old:source};input.tasks=[{...input.tasks[0],role:'verify',sourceTaskIds:['old']}];const first=prepareDispatch(input,context,{adapters:catalog});source.manifestHash='manifest-2';const second=prepareDispatch(input,context,{adapters:catalog});assert.notEqual(first.fingerprint,second.fingerprint);assert.equal(first.sourceManifests.old,'manifest-1');assert.equal(second.sourceManifests.old,'manifest-2');});
+
+test('Windows dispatch preserves filesystem casing for worker cwd and alias identity', {skip:process.platform!=='win32'}, t=>{
+  const {root,context,input}=fixture(t);
+  const physical=path.join(root,'CasePreservingWorkspace');
+  fs.mkdirSync(physical);
+  const canonical=fs.realpathSync.native(physical);
+  const alias=canonical.toLowerCase();
+  assert.notEqual(alias,canonical,'fixture must contain case-preserved path components');
+  context.workspaceRoot=alias;
+  const fromAlias=prepareDispatch(input,context,{adapters:catalog});
+  const fromCanonical=prepareDispatch(input,{...context,workspaceRoot:canonical},{adapters:catalog});
+  assert.equal(fromAlias.workspaceRoot,canonical);
+  assert.equal(fromAlias.tasks[0].cwd,canonical);
+  assert.equal(fromAlias.fingerprint,fromCanonical.fingerprint);
+  assert.equal(context.workspaceRoot,alias,'trusted identity context must remain unchanged');
+});

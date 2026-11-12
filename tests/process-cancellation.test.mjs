@@ -49,6 +49,20 @@ test('failed spawn resolves only after close, with startup error',async()=>{
   const end=await child.managedClose;
   assert.equal(closed,true);assert.ok(end.error);
 });
+test('Codex excludes implicit temp roots from its Windows workspace sandbox',async()=>{
+  let invocation;
+  const result=await runCodex({
+    prompt:'fixture',cwd:process.cwd(),bin:'codex-fixture',
+    run:async(bin,args,options)=>{
+      invocation={bin,args,options};
+      return {ok:true,text:'codex\n{"status":"ok"}\ntokens used\n1'};
+    },
+  });
+  assert.equal(result.ok,true);
+  assert.equal(invocation.bin,'codex-fixture');
+  assert.ok(invocation.args.includes('sandbox_workspace_write.exclude_tmpdir_env_var=true'));
+  assert.ok(invocation.args.includes('sandbox_workspace_write.exclude_slash_tmp=true'));
+});
 test('nonzero exit cannot be hidden by successful JSON text',async()=>{
   const r=await runManaged(process.execPath,['-e',`console.log('{"status":"ok"}');process.exitCode=7`]);
   assert.equal(r.ok,false);assert.match(r.text,/"status":"ok"/);assert.equal(r.raw.exitCode,7);

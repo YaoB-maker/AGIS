@@ -25,8 +25,14 @@ export function resolveCodexBin() {
   return "codex";
 }
 
-export async function runCodex({ prompt, cwd = process.cwd(), timeoutMs = 300_000, signal, bin = resolveCodexBin() }) {
-  const res = await runManaged(bin, ["exec", "--skip-git-repo-check", "-"], {
+export async function runCodex({ prompt, cwd = process.cwd(), timeoutMs = 300_000, signal,
+  bin = resolveCodexBin(), run = runManaged }) {
+  const res = await run(bin, [
+    "exec", "--skip-git-repo-check",
+    "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+    "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
+    "-",
+  ], {
     cwd, timeoutMs, signal, input: prompt, windowsHide: true,
     env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" }, stdio: ["pipe", "pipe", "pipe"],
   });
