@@ -1,9 +1,7 @@
 # AGIS最新交接
 
-2026-11-12 · 开发分支 `codex/hermes-dispatch`
+2026-11-13 · 开发分支 codex/hermes-dispatch
 
-本轮派发修复已完成开发及离线交付检查。[交付记录](docs/handoffs/2026-11-12-hc11-delivery.md)包含真实旧回执通过完整默认派发链后获得pass、JSON返回、持久化重开和调用链视图的证据。新增模型调用0，沿用此前731/731本地测试结果。
+“派发设置”真实任务完成一次完整 HC-11 链：Hermes 派 Codex 实现（succeeded，仅授权 4 个 UI 文件）+ Claude 独立验收（verdict=fail）。失败原因是 Claude 侧权限门控拦截 node --test、无独立测试证据；静态核对未发现代码缺陷。真实失败判定完整落账，验证了 r5 归一化修复；HC-11 需要 pass 回执，仍 OPEN。详见[派发设置记录](docs/handoffs/2026-11-13-dispatch-settings.md)。
 
-HC-11仍缺修复后新的真实成功回执及同一发起Hermes会话成功汇总。这项证据可并入下一项已授权的实际任务，现有hello样例及r5失败账本保留。T-115桌面与OS验收仍待核验。
-
-工作副本8处修改及四份恢复补丁见[r5交接](docs/handoffs/2026-11-12-hc11-r5.md)。恢复先读[规则](AGENTS.md)、[状态](PROJECT_STATE.md)、[任务](TODO.md)、[实施计划](docs/superpowers/plans/2026-11-12-hc11-next-steps.md)。
+主机侧后端（按工作区派发设置存储、GET/PUT API、提交时冻结授权、job 级授权派发）已实现，开发树完整回归 738/738 通过。本轮改动经用户批准后提交推送开发分支。

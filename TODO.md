@@ -134,11 +134,11 @@
   文件: src/native-authorization-policy.mjs, src/native-dispatch-runtime.mjs, src/dispatch.mjs, src/dispatch-contract.mjs, tests/dispatch-contract.test.mjs, src/contract.mjs, src/call-chain.mjs, docs/reviews/, .agis/本轮真实闭环证据
   验收: HC-11；已有Hermes→已有执行Agent→独立验收Agent→原会话汇总
   验证: 经授权真实工具call/result、原生进程、成果和采用后核验
-  结果: 部分完成（r5写入成功且Claude实际返回pass；归一化丢失verdict导致批次failed，已离线修复；HC-11仍OPEN）
-  证据: docs/reviews/2026-11-12-native-dispatch-host-validation.md, docs/reviews/2026-11-12-native-authorization-verification.md, docs/reviews/2026-11-12-hc11-continuation-validation.md, docs/reviews/2026-11-12-hc11-real-r3-validation.md, docs/reviews/2026-11-12-codex-cwd-validation.md
-  进展: `agis-dispatch`已安装并启用；生产启动入口已创建dispatch service、host binding和逐次Gateway authority校验，admission连接文件按父工作生命周期签发/撤销。显式授权文件schema/fingerprint、任务前后manifest、只读验收提示词、verdict解析、验收改文件拒绝、最终成果漂移失效和调用链manifest已接线；定向72/72、最终完整回归723/723通过
-  下一步: 在下一项已授权的实际任务中采集修复后的AGIS pass和同一发起会话成功汇总。缓存回执完整派发链、返回、持久化和调用链视图已通过，详见docs/handoffs/2026-11-12-hc11-delivery.md。
-  阻塞: 归一化修复已通过默认入口回归和完整731/731；尚无修复后的真实闭环证据。旧r5保持failed，不重置预算。证据docs/handoffs/2026-11-12-hc11-r5.md
+  结果: 部分完成（r5归一化缺陷已修复并经真实失败终态回执验证落账；2026-11-13派发设置任务Codex实现succeeded、Claude验收verdict=fail——测试执行被权限门控拦截，证据不足如实判fail；HC-11仍OPEN）
+  证据: docs/handoffs/2026-11-13-dispatch-settings.md, docs/reviews/2026-11-12-native-dispatch-host-validation.md, docs/reviews/2026-11-12-native-authorization-verification.md, docs/reviews/2026-11-12-hc11-continuation-validation.md, docs/reviews/2026-11-12-hc11-real-r3-validation.md
+  进展: 真实链路两端到端打通：批次ec0507f7终态failed完整落账，implement succeeded与verify verdict=fail及evidenceRef均保留；失败判定不再被归一化丢弃
+  下一步: 解决验收Agent测试执行权限（命令白名单或主机执行测试取证），再以新冻结授权采集pass回执与同一发起会话成功汇总
+  阻塞: 缺修复后verificationStatus=pass回执；本轮maxCalls=2已按冻结授权用尽，不重派、不扩预算
 
 - [!] T-115 桌面与操作系统恢复稳定性验收
   类型: 验收
