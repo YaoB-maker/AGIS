@@ -161,3 +161,12 @@
 - 对真实本机 Gateway 执行 no-model 探测：instance `7d317a59df324a02aeb3db0cb0c0d8f0`，profile `default`，`enabled_toolsets` 含 `agis`，`yolo=false`，未覆盖模型或工具，`prompt_submitted=false`。
 - 默认 `nativeAuthorizationForJob` 的 `allowedAdapters` 仍为空，真实派发必须由明确授权策略提供可用 adapter、目录、预算和验收范围。本轮没有调用真实模型、执行 Agent 或独立验收 Agent，HC-11 保持 OPEN。
 - 证据：docs/reviews/2026-11-12-native-dispatch-host-validation.md。
+
+## 2026-11-12 — T-114 授权文件与独立验收闭环
+
+- 新增 `src/native-authorization-policy.mjs`：默认读取工作台 `.agis/native-dispatch-authorization.json`，也可由 `AGIS_NATIVE_AUTHORIZATION_FILE` 指定绝对路径；默认缺失保持空授权，显式缺失启动失败。策略严格校验、冻结并生成稳定 SHA-256，每个父工作取得独立克隆。
+- `execute` 任务增加主机执行前后manifest和路径边界检查；`verify` 任务使用独立只读提示词，必须引用来源manifest、保持成果不变并返回可解析 verdict。验收器改文件、无verdict、执行失败或后续成果漂移都不能签发通过。
+- 批次新增结构化`verificationStatus`、`verification`和`evidenceRef`；调用链视图与页面显示任务manifest、前后hash、完整性和变化文件。
+- 新增行为先取得4项预期RED，修复后定向回归45/45；派发、授权、生产server、原生提示词与调用链联合定向72/72通过。
+- 首次完整回归为722/723，唯一失败是本次未修改的settings URL指纹用例；该用例单独连续5轮通过，第二次完整回归723/723通过，0失败/取消/跳过，61.212秒。单次波动已保留在审查报告中。
+- 本阶段没有调用真实模型或真实Agent，HC-11仍未完成。用户已选择`codex`执行、`claude`独立验收；下一步提交推送本阶段后，用最小工作区完成原Hermes会话真实工具闭环。

@@ -57,6 +57,103 @@ test('explicit adapter dispatch is durable, deduplicated and not independently a
   assert.equal(next.submit(f.input,{...f.context,callsUsed:8}).batchId,receipt.batchId);
   assert.equal(f.calls(),1);assert.equal(next.get(f.context,receipt.batchId).status,'succeeded');
 });
+
+test('independent verification binds a frozen manifest and signs the batch only after a parsed pass',async t=>{
+  const f=fixture(t),reviewer={id:'reviewer',roleCapabilities:['verify'],run:()=>{throw Error('fixture runner');}};
+  const verify={...f.task,id:'v1',role:'verify',adapterId:'reviewer',dependsOn:['t1'],sourceTaskIds:['t1']};
+  const s=f.open({
+    adapters:[{id:'writer',roleCapabilities:['execute'],run:()=>{}},reviewer],
+    executeTask:async({task})=>{
+      if(task.id==='t1'){
+        fs.writeFileSync(path.join(f.workspace,'src','out.mjs'),'export const ok = true;\n');
+      }else{
+        assert.equal(fs.readFileSync(path.join(f.workspace,'src','out.mjs'),'utf8'),'export const ok = true;\n');
+      }
+      return task.role==='verify'
+        ? {status:'ok',verdict:'pass',reason:'file content matches',evidence:{changedFiles:[],commands:[]}}
+        : {status:'ok',summary:'created file',evidence:{changedFiles:['src/out.mjs'],commands:[]}};
+    },
+  });
+  const context={...f.context,authorization:{...f.context.authorization,allowedAdapters:['writer','reviewer']}};
+  const receipt=s.submit({...f.input,tasks:[f.task,verify]},context);
+  const result=await done(s,context,receipt.batchId);
+  assert.equal(result.status,'succeeded');
+  assert.equal(result.verificationStatus,'pass');
+  assert.equal(result.verification.taskId,'v1');
+  assert.deepEqual(result.verification.sourceTaskIds,['t1']);
+  assert.match(result.verification.manifestHash,/^[a-f0-9]{64}$/);
+  assert.equal(result.verification.beforeHash,result.verification.afterHash);
+  assert.deepEqual(result.verification.changedFiles,[]);
+  assert.equal(result.verification.evidenceRef.kind,'dispatch_verification');
+  assert.match(result.verification.evidenceRef.sha256,/^[a-f0-9]{64}$/);
+  assert.match(result.tasks[0].manifestHash,/^[a-f0-9]{64}$/);
+});
+
+test('verification cannot sign pass after changing the business workspace',async t=>{
+  const f=fixture(t),reviewer={id:'reviewer',roleCapabilities:['verify'],run:()=>{throw Error('fixture runner');}};
+  const verify={...f.task,id:'v1',role:'verify',adapterId:'reviewer',dependsOn:['t1'],sourceTaskIds:['t1']};
+  const s=f.open({
+    adapters:[{id:'writer',roleCapabilities:['execute'],run:()=>{}},reviewer],
+    executeTask:async({task})=>{
+      if(task.id==='t1')fs.writeFileSync(path.join(f.workspace,'src','out.mjs'),'original\n');
+      else fs.writeFileSync(path.join(f.workspace,'src','out.mjs'),'tampered\n');
+      return task.role==='verify'
+        ? {status:'ok',verdict:'pass',reason:'claimed pass after modifying',evidence:{changedFiles:[],commands:[]}}
+        : {status:'ok',summary:'created file',evidence:{changedFiles:['src/out.mjs'],commands:[]}};
+    },
+  });
+  const context={...f.context,authorization:{...f.context.authorization,allowedAdapters:['writer','reviewer']}};
+  const receipt=s.submit({...f.input,tasks:[f.task,verify]},context);
+  const result=await done(s,context,receipt.batchId);
+  assert.equal(result.status,'failed');
+  assert.equal(result.verificationStatus,'failed');
+  assert.equal(result.verification.integrityChecked,true);
+  assert.deepEqual(result.verification.changedFiles,['src/out.mjs']);
+  assert.match(result.verification.reason,/改动/);
+});
+
+test('verification without a parseable verdict fails closed',async t=>{
+  const f=fixture(t),reviewer={id:'reviewer',roleCapabilities:['verify'],run:()=>{throw Error('fixture runner');}};
+  const verify={...f.task,id:'v1',role:'verify',adapterId:'reviewer',dependsOn:['t1'],sourceTaskIds:['t1']};
+  const s=f.open({
+    adapters:[{id:'writer',roleCapabilities:['execute'],run:()=>{}},reviewer],
+    executeTask:async({task})=>{
+      if(task.id==='t1')fs.writeFileSync(path.join(f.workspace,'src','out.mjs'),'original\n');
+      return task.role==='verify'
+        ? {status:'ok',summary:'looks fine',evidence:{changedFiles:[],commands:[]}}
+        : {status:'ok',summary:'created file',evidence:{changedFiles:['src/out.mjs'],commands:[]}};
+    },
+  });
+  const context={...f.context,authorization:{...f.context.authorization,allowedAdapters:['writer','reviewer']}};
+  const receipt=s.submit({...f.input,tasks:[f.task,verify]},context);
+  const result=await done(s,context,receipt.batchId);
+  assert.equal(result.status,'failed');
+  assert.equal(result.verificationStatus,'failed');
+  assert.match(result.verification.reason,/可解析的验收结论/);
+});
+
+test('a later workspace change invalidates an earlier verification pass',async t=>{
+  const f=fixture(t),reviewer={id:'reviewer',roleCapabilities:['verify'],run:()=>{throw Error('fixture runner');}};
+  const verify={...f.task,id:'v1',role:'verify',adapterId:'reviewer',dependsOn:['t1'],sourceTaskIds:['t1']};
+  const after={...f.task,id:'t2',dependsOn:['v1']};
+  const s=f.open({
+    adapters:[{id:'writer',roleCapabilities:['execute'],run:()=>{}},reviewer],
+    executeTask:async({task})=>{
+      if(task.id==='t1')fs.writeFileSync(path.join(f.workspace,'src','out.mjs'),'first\n');
+      if(task.id==='t2')fs.writeFileSync(path.join(f.workspace,'src','out.mjs'),'changed after verification\n');
+      return task.role==='verify'
+        ? {status:'ok',verdict:'pass',reason:'first content matches',evidence:{changedFiles:[],commands:[]}}
+        : {status:'ok',summary:'updated file',evidence:{changedFiles:['src/out.mjs'],commands:[]}};
+    },
+  });
+  const context={...f.context,authorization:{...f.context.authorization,allowedAdapters:['writer','reviewer']}};
+  const receipt=s.submit({...f.input,tasks:[f.task,verify,after]},context);
+  const result=await done(s,context,receipt.batchId);
+  assert.equal(result.status,'failed');
+  assert.equal(result.verificationStatus,'failed');
+  assert.equal(result.tasks.find(task=>task.id==='v1').reason,'verification_stale');
+  assert.match(result.verification.reason,/成果发生变化/);
+});
 test('same request ID with different input conflicts and other controllers cannot read or cancel',async t=>{
   const f=fixture(t),s=f.open(),r=s.submit(f.input,f.context);
   assert.throws(()=>s.submit({...f.input,tasks:[{...f.task,goal:'A different explicitly requested task'}]},f.context),e=>e.code==='request_conflict');

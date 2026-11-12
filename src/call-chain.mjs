@@ -167,6 +167,18 @@ function taskView(task) {
     sourceTaskIds: strings(task?.sourceTaskIds),
     startedAt: time(task?.startedAt),
     finishedAt: time(task?.finishedAt),
+    manifestHash: hash(task?.manifestHash),
+    manifestBeforeHash: hash(task?.manifestBeforeHash),
+    manifestAfterHash: hash(task?.manifestAfterHash),
+    manifestEvidence: task?.manifestEvidence && typeof task.manifestEvidence === 'object' && !Array.isArray(task.manifestEvidence) ? {
+      integrityChecked: task.manifestEvidence.integrityChecked === true,
+      beforeComplete: task.manifestEvidence.beforeComplete === true,
+      afterComplete: task.manifestEvidence.afterComplete === true,
+      beforeError: text(task.manifestEvidence.beforeError, 2000),
+      afterError: text(task.manifestEvidence.afterError, 2000),
+      changedFiles: strings(task.manifestEvidence.changedFiles),
+      observedChanges: strings(task.manifestEvidence.observedChanges),
+    } : null,
     invocation: invocation(task),
     workerState: task?.workerState && typeof task.workerState === 'object' && !Array.isArray(task.workerState) ? {
       status: status(task.workerState.status),

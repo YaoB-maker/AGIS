@@ -61,6 +61,18 @@ function dispatchBatch(overrides = {}) {
       attemptId: 'attempt-1',
       startedAt: '2026-11-12T01:00:12.000Z',
       finishedAt: '2026-11-12T01:00:58.000Z',
+      manifestHash: 'd'.repeat(64),
+      manifestBeforeHash: 'c'.repeat(64),
+      manifestAfterHash: 'd'.repeat(64),
+      manifestEvidence: {
+        integrityChecked: true,
+        beforeComplete: true,
+        afterComplete: true,
+        beforeError: null,
+        afterError: null,
+        changedFiles: ['src/example.mjs'],
+        observedChanges: ['src/example.mjs'],
+      },
       result: {
         status: 'ok',
         summary: '执行完成',
@@ -112,6 +124,8 @@ test('native round, execution, verification and adoption remain separate structu
   assert.equal(chain.dispatch.lookupStatus, 'recorded');
   assert.equal(chain.dispatch.batches.length, 1);
   assert.equal(chain.dispatch.batches[0].tasks[0].invocation.id, 'native-invocation-1');
+  assert.equal(chain.dispatch.batches[0].tasks[0].manifestHash, 'd'.repeat(64));
+  assert.deepEqual(chain.dispatch.batches[0].tasks[0].manifestEvidence.changedFiles, ['src/example.mjs']);
 
   const stages = Object.fromEntries(chain.stages.map(stage => [stage.id, stage.status]));
   assert.deepEqual(stages, {

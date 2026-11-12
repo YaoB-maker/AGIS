@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import {ADAPTERS} from './registry.mjs';
-import {renderTaskPrompt} from '../contract.mjs';
+import {renderTaskPrompt,renderVerificationPrompt} from '../contract.mjs';
 import {sanitizeExecutionResult,redactDiagnostics} from '../diagnostics.mjs';
 
 async function resolveWithSignal(resolver,adapterId,details,signal){
@@ -47,7 +47,8 @@ export async function runNativeDispatch({task,authorization,resolveIdentity,adap
   if(signal?.aborted)return {...reject('cancelled_before_start','Cancelled before native invocation'),cancelled:true};
   invocation.startedAt=new Date().toISOString();
   try{
-    const options={prompt:renderTaskPrompt(task),cwd:task.cwd,timeoutMs:task.budgetMs,signal};
+    const prompt=role==='verify'?renderVerificationPrompt(task):renderTaskPrompt(task);
+    const options={prompt,cwd:task.cwd,timeoutMs:task.budgetMs,signal};
     // New dispatch inherits the existing CLI's permission policy; legacy adapter defaults remain separate.
     if(task.adapterId==='claude')options.permissionMode=null;
     const result=sanitizeExecutionResult(await selected.run(options));

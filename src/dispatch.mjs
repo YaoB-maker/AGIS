@@ -1,6 +1,7 @@
 // Internal service. Its context must come from an authenticated host binding, never model arguments.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import {prepareDispatch,dispatchError} from './dispatch-contract.mjs';
 import {openDispatchStore} from './dispatch-store.mjs';
 import {ADAPTERS} from './adapters/registry.mjs';
@@ -10,6 +11,7 @@ import {runNativeDispatch} from './adapters/native-dispatch.mjs';
 import {getExecutionLeases} from './execution-leases.mjs';
 import {policySnapshot} from './policy.mjs';
 import {aggregateStatus,aggregateVerificationStatus,aggregateAdoptionStatus} from './call-chain.mjs';
+import {snapshot,snapshotHash,diffSnapshots,checkBoundary} from './guard.mjs';
 
 const terminal=new Set(['succeeded','failed','cancelled','execution_unknown']);
 const copy=value=>structuredClone(value);
@@ -24,6 +26,75 @@ function clean(value,depth=0){
   if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).slice(0,100).map(([key,v])=>[redactDiagnostics(key),clean(v,depth+1)]));
   return ['boolean','number'].includes(typeof value)||value===null?value:null;
 }
+function captureManifest(root,allowedPaths){
+  const base=path.resolve(root),parsed=path.parse(base);
+  let current=parsed.root;
+  for(const part of base.slice(parsed.root.length).split(path.sep).filter(Boolean)){
+    current=path.join(current,part);
+    if(fs.lstatSync(current).isSymbolicLink())throw new Error('工作目录包含符号链接或目录联接');
+  }
+  if(!fs.lstatSync(base).isDirectory())throw new Error('工作目录不是目录');
+  fs.readdirSync(base);
+  return snapshot(base,{allowedPaths});
+}
+function failedResult(reason,{category='verification',notes=[]}={}){
+  return {
+    status:'failed',
+    summary:reason,
+    evidence:{changedFiles:[],observedChanges:[],commands:[],notes:notes.filter(Boolean).join('；')},
+    failure:{blockedAt:reason,changed:'保留现场，未自动回滚',nextApproach:'核查manifest、验收输出和现场证据后由Hermes决定下一步',category,retryable:false},
+  };
+}
+function verificationRecord(batchId,task,{status,reason,sourceTaskIds,sourceManifests,beforeHash,afterHash,changedFiles,integrityChecked,adapterId,verifiedAt}){
+  const detail={
+    status,reason:redactDiagnostics(reason).slice(0,6000),taskId:task.id,adapterId:adapterId||task.adapterId,
+    sourceTaskIds:[...(sourceTaskIds||[])],sourceManifests:{...(sourceManifests||{})},
+    manifestHash:beforeHash||null,beforeHash:beforeHash||null,afterHash:afterHash||null,
+    changedFiles:[...new Set(changedFiles||[])].sort(),
+    integrityChecked:integrityChecked===true,verifiedAt,
+  };
+  return {
+    ...detail,
+    evidenceRef:{kind:'dispatch_verification',batchId,taskId:task.id,sha256:digest(detail),byteLength:bytes(detail)},
+  };
+}
+function refreshVerificationRef(batchId,value){
+  const {evidenceRef,...detail}=value;
+  return {...value,evidenceRef:{kind:'dispatch_verification',batchId,taskId:value.taskId,sha256:digest(detail),byteLength:bytes(detail)}};
+}
+function revalidateVerification(batch){
+  const records=Array.isArray(batch.verificationResults)?batch.verificationResults:[];
+  if(!records.length)return;
+  for(const record of records){
+    if(record.status!=='pass')continue;
+    const task=batch.tasks.find(candidate=>candidate.id===record.taskId);
+    let reason=null,currentHash=null,integrityChecked=false;
+    try{
+      const current=captureManifest(batch.contract.workspaceRoot,task.allowedPaths);
+      integrityChecked=current.complete===true;
+      currentHash=integrityChecked?snapshotHash(current):null;
+      if(!integrityChecked)reason=`最终对账 manifest 不完整：${current.incompleteReason||'原因未知'}`;
+      else if(currentHash!==record.manifestHash)reason='验收通过后成果发生变化，原验收结论失效';
+    }catch(error){
+      reason=`最终对账成果取证失败：${error?.message||error}`;
+    }
+    if(!reason)continue;
+    record.status='failed';
+    record.reason=reason;
+    record.integrityChecked=integrityChecked;
+    record.afterHash=currentHash;
+    Object.assign(record,refreshVerificationRef(batch.batchId,record));
+    task.status='failed';
+    task.reason='verification_stale';
+    task.result ||= {};
+    task.result.status='failed';
+    task.result.summary=reason;
+    task.result.failure={blockedAt:reason,changed:'验收后成果已变化',nextApproach:'由Hermes决定是否重新执行和重新验收',category:'verification',retryable:false};
+    task.result.verification=record;
+  }
+  batch.verificationStatus=aggregateVerificationStatus(records.map(item=>item.status));
+  batch.verification=records.findLast(item=>item.status==='failed')||records.at(-1);
+}
 async function executeNative({task,contract,signal,adapters,resolveIdentity}){
   const selected=adapters.find(a=>a.id===task.adapterId);
   if(!selected)throw dispatchError('invalid_adapter','Adapter is unavailable');
@@ -33,7 +104,8 @@ async function executeNative({task,contract,signal,adapters,resolveIdentity}){
     invocation=response.invocation;
     return response;
   };
-  const result=await executeAll({tasks:[copy(task)],adapter:task.adapterId,concurrency:1,signal,adapterRunners:{[task.adapterId]:run}});
+  // The dispatch host owns the authoritative before/after manifest for every task.
+  const result=await executeAll({tasks:[copy(task)],adapter:task.adapterId,concurrency:1,signal,adapterRunners:{[task.adapterId]:run},enforceBoundary:false});
   return {...result.get(task.id).result,invocation};
 }
 export function createDispatchService({cwd,adapters=ADAPTERS,executeTask=executeNative,resolveIdentity,saveState,now=Date.now}={}){
@@ -191,6 +263,7 @@ export function createDispatchService({cwd,adapters=ADAPTERS,executeTask=execute
       const task=batch.tasks.find(t=>t.status==='queued'&&t.dependsOn.every(dep=>batch.tasks.find(other=>other.id===dep).status==='succeeded'));
       if(!task){
         update(id,(b,next)=>{
+          revalidateVerification(b);
           releaseUnstarted(b,next,'failed','dependency_failed');
           b.status=b.tasks.every(t=>t.status==='succeeded')?'succeeded':'failed';event(b,'batch_finished',{status:b.status});
         });return;
@@ -208,38 +281,159 @@ export function createDispatchService({cwd,adapters=ADAPTERS,executeTask=execute
       }
       const began=now();
       update(id,b=>{const t=b.tasks.find(t=>t.id===task.id);t.status='running';t.attemptId=attemptId;t.startedAt=stamp();event(b,'task_started',{taskId:task.id,adapterId:task.adapterId,attemptId});});
-      let result,timer;
-      const taskControl=new AbortController(),combined=AbortSignal.any([signal,taskControl.signal]);
+      let result=null,timer=null,beforeManifest=null,afterManifest=null,beforeHash=null,afterHash=null;
+      let beforeError=null,afterError=null,changedFiles=[],observedChanges=[],sourceManifests={},integrityProblem=null;
       try{
-        timer=setTimeout(()=>{
-          if(signal.aborted)return;
-          try{update(id,b=>{b.status='stopping';event(b,'task_timeout',{taskId:task.id});});}
-          catch{/* Persistence failure retains the service gate. Cancellation must still reach the runner. */}
-          taskControl.abort(new Error('task_budget_exhausted'));
-        },task.budgetMs);
-        const onState=value=>{
-          if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(key=>!['status','message'].includes(key))||!['running','waiting_user'].includes(value.status)||value.message!==undefined&&typeof value.message!=='string')throw dispatchError('invalid_worker_state','A structured host worker state is required');
-          const current=state.batches[id].tasks.find(t=>t.id===task.id);
-          if(combined.aborted||current.status!=='running'||current.attemptId!==attemptId)return;
-          const workerState={status:value.status,needsUser:value.status==='waiting_user',message:typeof value.message==='string'?redactDiagnostics(value.message).slice(0,10000):'',continuation:value.status==='waiting_user'?'native_agent':null};
-          update(id,b=>{b.tasks.find(t=>t.id===task.id).workerState=workerState;event(b,'worker_state',{taskId:task.id,...workerState});});
-        };
-        result=await executeTask({task:copy(task),contract:copy(batch.contract),signal:combined,adapters,resolveIdentity,onState});
-        if(!result||typeof result!=='object')throw Error('Executor returned no structured result');
+        beforeManifest=captureManifest(batch.contract.workspaceRoot,task.allowedPaths);
+        if(beforeManifest.complete!==true)throw Error(`执行前 manifest 不完整：${beforeManifest.incompleteReason||'原因未知'}`);
+        beforeHash=snapshotHash(beforeManifest);
       }catch(error){
-        // Once a call may have started, absence of an exit receipt is not proof it stopped.
-        result={status:'interrupted',summary:redactDiagnostics(error.message),execution:{interrupted:true}};
-      }finally{clearTimeout(timer);}
+        beforeError=error?.message||String(error);
+      }
+      if(task.role==='verify'){
+        const sources={};
+        for(const sourceId of task.sourceTaskIds||[]){
+          const local=batch.tasks.find(candidate=>candidate.id===sourceId);
+          const hash=local?.manifestHash||batch.contract.sourceManifests?.[sourceId];
+          if(typeof hash==='string'&&hash)sources[sourceId]=hash;
+        }
+        sourceManifests=sources;
+        if(Object.keys(sources).length!==new Set(task.sourceTaskIds||[]).size){
+          integrityProblem='验收来源缺少主机冻结的 manifest';
+        }else if(beforeHash&&Object.values(sources).some(hash=>hash!==beforeHash)){
+          integrityProblem='验收前成果与执行任务 manifest 不一致';
+        }
+      }
+      const taskControl=new AbortController(),combined=AbortSignal.any([signal,taskControl.signal]);
+      if(beforeError){
+        result=failedResult(`执行前成果取证失败：${beforeError}`,{category:'manifest',notes:[beforeError]});
+      }else if(integrityProblem){
+        result=failedResult(integrityProblem,{category:'verification'});
+      }else{
+        try{
+          timer=setTimeout(()=>{
+            if(signal.aborted)return;
+            try{update(id,b=>{b.status='stopping';event(b,'task_timeout',{taskId:task.id});});}
+            catch{/* Persistence failure retains the service gate. Cancellation must still reach the runner. */}
+            taskControl.abort(new Error('task_budget_exhausted'));
+          },task.budgetMs);
+          const onState=value=>{
+            if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(key=>!['status','message'].includes(key))||!['running','waiting_user'].includes(value.status)||value.message!==undefined&&typeof value.message!=='string')throw dispatchError('invalid_worker_state','A structured host worker state is required');
+            const current=state.batches[id].tasks.find(t=>t.id===task.id);
+            if(combined.aborted||current.status!=='running'||current.attemptId!==attemptId)return;
+            const workerState={status:value.status,needsUser:value.status==='waiting_user',message:typeof value.message==='string'?redactDiagnostics(value.message).slice(0,10000):'',continuation:value.status==='waiting_user'?'native_agent':null};
+            update(id,b=>{b.tasks.find(t=>t.id===task.id).workerState=workerState;event(b,'worker_state',{taskId:task.id,...workerState});});
+          };
+          result=await executeTask({task:copy(task),contract:copy(batch.contract),signal:combined,adapters,resolveIdentity,onState});
+          if(!result||typeof result!=='object')throw Error('Executor returned no structured result');
+        }catch(error){
+          // Once a call may have started, absence of an exit receipt is not proof it stopped.
+          result={status:'interrupted',summary:redactDiagnostics(error.message),execution:{interrupted:true}};
+        }finally{clearTimeout(timer);}
+      }
+      if(beforeManifest){
+        try{
+          afterManifest=captureManifest(batch.contract.workspaceRoot,task.allowedPaths);
+          if(afterManifest.complete!==true)throw Error(`执行后 manifest 不完整：${afterManifest.incompleteReason||'原因未知'}`);
+          afterHash=snapshotHash(afterManifest);
+          const changes=diffSnapshots(beforeManifest,afterManifest);
+          changedFiles=[...changes.added,...changes.modified,...changes.removed].sort();
+        }catch(error){
+          afterError=error?.message||String(error);
+        }
+      }
+      if(task.role==='execute'&&beforeManifest&&afterManifest&&!beforeError&&!afterError){
+        const boundary=checkBoundary(beforeManifest,afterManifest,task.allowedPaths);
+        observedChanges=[...boundary.inside,...boundary.outside];
+        result.evidence ||= {};
+        result.evidence.observedChanges=observedChanges;
+        if(boundary.outside.length){
+          result.status='failed';
+          result.summary=`改动了允许范围之外的文件：${boundary.outside.join('、')}`;
+          result.failure={blockedAt:result.summary,changed:boundary.outside.join('、'),nextApproach:'核查现场并严格限定授权路径',category:'boundary',retryable:false};
+        }
+      }
+      const executionUnknown=result.status==='interrupted'||result.stopUnconfirmed===true||result.execution?.interrupted===true;
+      const executionCancelled=signal.aborted||result.status==='cancelled';
+      if(afterError){
+        if(task.role==='execute'&&!executionUnknown&&!executionCancelled){
+          result.status='failed';
+          result.summary=`执行后成果取证失败：${afterError}`;
+          result.failure={blockedAt:result.summary,changed:'保留现场，未自动回滚',nextApproach:'恢复manifest取证后重新执行或由Hermes决定下一步',category:'manifest',retryable:false};
+        }
+        result.evidence ||= {};
+        result.evidence.notes=[result.evidence.notes,afterError].filter(Boolean).join('；');
+      }
+      let verification=null;
+      if(task.role==='verify'){
+        const verdict=['pass','fail'].includes(result.verdict)?result.verdict:null;
+        let verificationStatus='failed';
+        let verificationReason;
+        if(executionUnknown||executionCancelled){
+          verificationStatus='not_verified';
+          verificationReason=executionUnknown?'验收进程未确认结束':'验收任务已取消';
+        }else if(beforeError){
+          verificationReason=`验收失败：${beforeError}`;
+        }else if(afterError){
+          verificationReason=`验收失败：${afterError}`;
+        }else if(integrityProblem){
+          verificationReason=`验收失败：${integrityProblem}`;
+        }else if(changedFiles.length){
+          verificationReason=`验收期间改动业务文件：${changedFiles.join('、')}`;
+        }else if(result.status!=='ok'){
+          verificationReason=`验收器执行失败：${result.summary||result.failure?.blockedAt||'未成功返回'}`;
+        }else if(!verdict){
+          verificationReason='验收器没有给出可解析的验收结论';
+        }else if(verdict==='fail'){
+          verificationReason=`验收未通过：${result.reason||result.summary||'验收标准未满足'}`;
+        }else{
+          verificationStatus='pass';
+          verificationReason=result.reason||result.summary||'独立验收通过';
+        }
+        if(verificationStatus==='failed'&&!executionUnknown&&!executionCancelled){
+          result.status='failed';
+          result.summary=verificationReason;
+          result.failure={blockedAt:verificationReason,changed:'保留现场，未自动回滚',nextApproach:'由Hermes核对失败依据并决定下一步',category:'verification',retryable:false};
+        }
+        verification=verificationRecord(id,task,{
+          status:verificationStatus,reason:verificationReason,sourceTaskIds:task.sourceTaskIds,
+          sourceManifests,beforeHash,afterHash,changedFiles,
+          integrityChecked:!beforeError&&!afterError,
+          adapterId:result.invocation?.adapterId||task.adapterId,verifiedAt:stamp(),
+        });
+        result.verification=verification;
+        result.evidence ||= {};
+        result.evidence.observedChanges=changedFiles;
+        result.evidence.manifestHash=beforeHash||null;
+      }else{
+        result.evidence ||= {};
+        result.evidence.manifestHash=afterHash||null;
+      }
       const isUnknown=result.status==='interrupted'||result.stopUnconfirmed===true||result.execution?.interrupted===true;
       const expired=!signal.aborted&&(taskControl.signal.aborted||now()-began>task.budgetMs);
       const status=isUnknown?'execution_unknown':expired?'failed':signal.aborted||result.status==='cancelled'?'cancelled':result.status==='ok'?'succeeded':'failed';
       update(id,(b,next)=>{
         const t=b.tasks.find(t=>t.id===task.id);
         t.status=status;t.result=clean(result);t.finishedAt=isUnknown?null:stamp();
+        t.manifestHash=task.role==='verify'?beforeHash:afterHash;
+        t.manifestBeforeHash=beforeHash;t.manifestAfterHash=afterHash;
+        t.manifestEvidence={
+          integrityChecked:!beforeError&&!afterError,
+          beforeComplete:beforeManifest?.complete===true,
+          afterComplete:afterManifest?.complete===true,
+          beforeError,afterError,changedFiles,observedChanges,
+        };
         if(expired)t.reason='task_budget_exhausted';
         const ledger=next.ledgers[b.contract.controllerWorkId],used=Math.max(0,now()-began);
         if(!isUnknown){ledger.reservedMs-=t.reservedMs;t.reservedMs=0;ledger.activeMs+=used;}
         event(b,'task_finished',{taskId:task.id,status});
+        if(verification){
+          b.verificationResults ||= [];
+          b.verificationResults.push(verification);
+          b.verificationStatus=aggregateVerificationStatus(b.verificationResults.map(item=>item.status));
+          if(verification.status==='failed'||b.verification?.status!=='failed')b.verification=verification;
+          event(b,'verification_recorded',{taskId:task.id,status:verification.status,reason:verification.reason});
+        }
         if(isUnknown){b.status='execution_unknown';b.reason='executor_exit_unconfirmed';event(b,'execution_unknown');}
       });
       leases.settleWriter(writer,{confirmed:!isUnknown});

@@ -158,3 +158,36 @@ export function renderTaskPrompt(task, extra = "") {
   if (extra) lines.push("", "## 补充要求", extra);
   return lines.join("\n");
 }
+
+/** 把验收契约渲染成只读验收员提示词。 */
+export function renderVerificationPrompt(task, extra = "") {
+  const lines = [
+    "你是一个独立验收员。执行者可能声称完成，但你必须只依据当前工作区的真实文件、命令输出和可核查证据判断。",
+    "",
+    `# 验收任务：${task.title}`,
+    `任务 ID：${task.id}`,
+    "",
+    "## 原始目标",
+    task.goal,
+    "",
+    "## 验收标准（必须逐条核对）",
+    ...task.acceptance.map((value, index) => `${index + 1}. ${value}`),
+    "",
+    "## 来源执行任务",
+    (task.sourceTaskIds || []).join("、") || "（未记录）",
+    "",
+    "## 只读边界",
+    "- 工作目录：" + task.cwd,
+    "- 只允许读取：" + task.allowedPaths.join("、"),
+    "- 必须独立读取真实文件并运行必要的只读检查。",
+    "- 不得创建、修改、删除、移动或重命名任何业务文件、报告、测试、验收标准或执行成果。",
+    "- 缺少成果、证据不足或结果不可核查时必须判 fail。",
+    "",
+    "## 交差格式（最后必须只输出这一段 JSON，不要加任何解释文字）",
+    '{"status":"ok","verdict":"pass","summary":"验收完成","reason":"逐条说明通过依据","evidence":{"changedFiles":[],"commands":["实际运行过的只读检查"],"notes":"限制或未检查项"}}',
+    "验收不通过时：",
+    '{"status":"ok","verdict":"fail","summary":"验收未通过","reason":"具体说明哪条标准未满足","evidence":{"changedFiles":[],"commands":["实际运行过的只读检查"],"notes":"限制或未检查项"}}',
+  ];
+  if (extra) lines.push("", "## 补充要求", extra);
+  return lines.join("\n");
+}

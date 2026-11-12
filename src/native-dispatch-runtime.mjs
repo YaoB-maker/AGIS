@@ -1,6 +1,7 @@
 import path from 'node:path';
 import {createDispatchService} from './dispatch.mjs';
 import {createNativeAuthorityVerifier} from './native-authority.mjs';
+import {loadNativeAuthorizationPolicy} from './native-authorization-policy.mjs';
 import {createNativeDispatchHost,nativeAuthorizationForJob} from './native-dispatch-host.mjs';
 import {createNativeToolBindings} from './native-tool-bindings.mjs';
 import {resolveHermesRuntime} from './settings.mjs';
@@ -23,9 +24,13 @@ export function createNativeDispatchRuntime({
   const connectionFile=options.connectionFile||path.join(
     resolveHermesRuntime().root,'plugins','agis-dispatch','connection.json',
   );
+  const authorizationPolicy=options.authorizationForJob?null:loadNativeAuthorizationPolicy({
+    cwd,file:options.authorizationFile,env:options.env,
+  });
   const host=options.host||createNativeDispatchHost({
     bindings,connectionFile,endpoint,startupInstance,
-    authorizationForJob:options.authorizationForJob||nativeAuthorizationForJob,
+    authorizationForJob:options.authorizationForJob
+      || (authorizationPolicy?()=>structuredClone(authorizationPolicy):nativeAuthorizationForJob),
   });
   let closePromise=null;
   function close(){
@@ -42,5 +47,5 @@ export function createNativeDispatchRuntime({
     })();
     return closePromise;
   }
-  return {service,bindings,host,connectionFile,close};
+  return {service,bindings,host,connectionFile,authorizationPolicy,close};
 }

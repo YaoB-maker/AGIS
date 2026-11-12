@@ -17,6 +17,11 @@ const until=async check=>{
 test('production server wires one native job to dispatch tools and removes its connection on stop',async t=>{
   const cwd=fs.mkdtempSync(path.join(os.tmpdir(),'agis-server-native-dispatch-'));
   const connectionFile=path.join(cwd,'hermes-plugin','connection.json');
+  fs.mkdirSync(path.join(cwd,'.agis'),{recursive:true});
+  fs.writeFileSync(path.join(cwd,'.agis','native-dispatch-authorization.json'),JSON.stringify({
+    version:1,id:'approval1',revision:1,allowedAdapters:['fixture'],allowedPaths:['out'],
+    acceptance:['fixture acceptance'],maxTaskMs:10000,maxCalls:2,maxActiveMs:20000,verificationPolicy:'session',
+  }));
   const source={sessionId:'native1',taskId:'task1',sessionKey:'gui:session1',cwd,profile:'default'};
   const authority={sessionId:'native1',taskId:'task1',sessionKey:'gui:session1',workspaceRoot:cwd,profile:'default',admissionId:'admit1',gatewayInstanceId:'gateway1',gatewayEpoch:2,executionGeneration:3,status:'started'};
   let verifications=0,executions=0;
@@ -38,7 +43,6 @@ test('production server wires one native job to dispatch tools and removes its c
         return {...authority,ok:true,source:'native_gateway_inspection',controllerWorkId:job.id};
       },
       adapters:[{id:'fixture',name:'Fixture',roleCapabilities:['execute'],strengths:['test'],quota:'free'}],
-      authorizationForJob:()=>({id:'approval1',revision:1,policyHash:'policy1',allowedAdapters:['fixture'],allowedPaths:['out'],acceptance:['fixture acceptance'],maxTaskMs:10000,maxCalls:2,maxActiveMs:20000,verificationPolicy:'session'}),
       executeTask:async({task})=>{
         executions++;
         fs.mkdirSync(path.join(cwd,'out'),{recursive:true});

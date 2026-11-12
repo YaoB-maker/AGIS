@@ -1,6 +1,6 @@
 # Hermes 原生 AGIS 工具接入
 
-T-108 至 T-114，2026-11-12。仓库包含原生插件、生产 dispatch runtime、主机 binding、逐次 authority verifier 及本地协议实现。`agis-dispatch` 已安装并启用到现有默认 Hermes profile；插件管理器确认注册 5 个工具，刷新 Gateway 后新建会话的 `enabled_toolsets` 包含 `agis`。生产启动入口已把 dispatch service、bindings、host 与真实监听端口接起来，admission 专用 `connection.json` 只在父工作打开期间存在。默认授权仍将 `allowedAdapters` 固定为空，因此未经明确授权策略时派发会失败关闭；工具加载、测试接线和 no-model 探测都不等于 HC-11 真实闭环。
+T-108 至 T-114，2026-11-12。仓库包含原生插件、生产 dispatch runtime、主机 binding、逐次 authority verifier、显式授权策略、任务 manifest 和独立验收状态。`agis-dispatch` 已安装并启用到现有默认 Hermes profile；插件管理器确认注册 5 个工具，刷新 Gateway 后新建会话的 `enabled_toolsets` 包含 `agis`。生产启动入口已把 dispatch service、bindings、host 与真实监听端口接起来，admission 专用 `connection.json` 只在父工作打开期间存在。没有显式授权文件时 `allowedAdapters` 仍为空，派发失败关闭；工具加载、测试接线和 no-model 探测都不等于 HC-11 真实闭环。
 
 ## 用户怎样调用
 
@@ -9,15 +9,19 @@ Hermes 会根据自然语言选择工具，用户不需要填写 session、admis
 ```text
 先调用 agis_capabilities，只列当前授权范围内的 Agent 和执行约束，不要派发。
 
-然后调用 agis_dispatch，把“在指定测试目录创建 hello.txt，内容为 AGIS_OK”派给 adapterId=codex。
-只允许修改 hello.txt，验收标准是文件实际存在、内容完全一致。
-拿到 batchId 后用 agis_wait 等待；wait 超时只继续读取或不等待，不能重新 dispatch。
-把执行结果、独立验收状态和证据返回给我；失败时不要自动换 Agent。
+然后调用 agis_dispatch，在同一批次安排两个依赖任务：
+- role=execute、adapterId=codex：在测试目录创建 hello.txt，内容严格为 AGIS_HC11_OK；
+- role=verify、adapterId=claude：只读检查 hello.txt，不得修改任何文件，sourceTaskIds 引用执行任务。
+只允许修改 hello.txt，验收标准是文件实际存在且内容完全等于 AGIS_HC11_OK。
+拿到 batchId 后用 agis_wait 等待；wait 超时只继续 agis_status 读取，不能重新 dispatch。
+把两项任务状态、manifest、独立验收结论和限制返回给我；失败时不要自动换 Agent。
 ```
 
 对应工具调用顺序是 `agis_capabilities → agis_dispatch → agis_wait/agis_status`；用户取消时调用 `agis_cancel`。模型不传身份或授权字段，主机从当前 Hermes 会话和已冻结 admission 绑定中补齐并校验。
 
-新会话能看到这些工具，正式启动入口也会创建 dispatch runtime。没有父 admission 时 `connection.json` 不存在，插件会返回 `context_unbound`；父工作开始后主机先签发短期连接，再等待真实 Gateway admission 回执。默认 `nativeAuthorizationForJob` 不授权任何 adapter，所以 `agis_capabilities` 会反映空授权范围，`agis_dispatch` 会失败关闭。要完成真实派发，仍需明确 adapter、测试目录、模型预算、执行与验收 Agent 身份，并完成一次经授权的原始 Hermes 回合。
+新会话能看到这些工具，正式启动入口也会创建 dispatch runtime。没有父 admission 时 `connection.json` 不存在，插件会返回 `context_unbound`；父工作开始后主机先签发短期连接，再等待真实 Gateway admission 回执。默认 `nativeAuthorizationForJob` 不授权任何 adapter，所以缺少授权时 `agis_capabilities` 会反映空授权范围，`agis_dispatch` 会失败关闭。
+
+显式授权由主机文件 `<workspace>/.agis/native-dispatch-authorization.json` 提供，也可用 `AGIS_NATIVE_AUTHORIZATION_FILE` 指向绝对路径。文件只由用户或主机创建，模型不能提交这些字段。默认文件不存在会保留空授权失败关闭；显式指定的文件缺失、是链接、schema 无效或超限则直接阻止服务启动。仓库不包含真实授权文件。
 
 ## 调用链
 
@@ -43,13 +47,21 @@ proof 包含 sessionId、taskId、sessionKey、workspaceRoot、profile、admissi
 
 真实启用仍需由主机提供明确授权策略。仓库默认 `allowedAdapters=[]` 是安全基线，只有上层显式给出允许的 adapter、路径、预算和验收范围后，`agis_dispatch` 才可能成功。插件目录仍放入**现有 profile** 的 Hermes home/plugins/agis-dispatch，并通过已有 plugins.enabled 机制启用；连接文件只含本机 endpoint 和本次主机签发的短期 toolToken，不提交 Git、不由模型填写，admission 结束后立即删除。
 
+## 独立验收与 manifest
+
+dispatch 服务在每项任务前后扫描同一工作区，并通过允许路径计算边界。普通执行任务改到路径外即失败；任务结果记录 `manifestHash`、前后 hash、完整性和变化文件。
+
+`verify` 任务使用独立的只读提示词。主机要求其 `sourceTaskIds` 都已成功并具有冻结 manifest，验收前后 hash 必须等于来源 hash。验收器只能返回 `{"status":"ok","verdict":"pass|fail","reason":"..."}` 一类可解析结果；无 verdict、执行失败或修改任何文件都不能签 pass。批次结束时再次对账；验收通过后若成果被后续任务改变，原验收会标为失效。
+
+验收通过时批次写入 `verificationStatus=pass` 和 `verification.evidenceRef`，证据包含 task/adapter、source tasks、manifest、前后 hash、变化文件、完整性与时间。`verificationPolicy=session` 只表示独立原生调用；CLI 未提供可信的 account/provider/model 绑定时仍要明确显示身份未验证。
+
 Hermes 源码标注 tools/prompt 在 next session 生效。reload-plugins 的激活摘要不能证明既有会话已获得工具；必须检查目标原会话实际工具表。当前未验证热加载，不暗建替代会话或覆盖模型、profile、权限以冒称接通。已有会话是否能连续使用新增工具，是实际启用的待验证条件。
 
 ## 本地验证
 
-`node --test tests/native-tool-bindings.test.mjs tests/hermes-plugin.test.mjs tests/dispatch-http.test.mjs tests/native-dispatch-host.test.mjs tests/jobs-native-dispatch.test.mjs tests/native-authority.test.mjs tests/server-native-dispatch.test.mjs` 运行主机绑定、生产 jobs/server 接线、逐次 authority 校验和真实 Python 客户端到本机 HTTP 的协议测试。Python fixture、Gateway authority 和 worker 是明确测试替身，不调用模型。另可运行 `python -B -I tests/hermes-plugin-fixture.py` 检查六项插件行为。
+`node --test tests/native-tool-bindings.test.mjs tests/hermes-plugin.test.mjs tests/dispatch.test.mjs tests/native-authorization-policy.test.mjs tests/native-dispatch.test.mjs tests/native-dispatch-host.test.mjs tests/jobs-native-dispatch.test.mjs tests/native-authority.test.mjs tests/server-native-dispatch.test.mjs` 运行主机绑定、显式授权、manifest/独立验收、生产 jobs/server 接线、逐次 authority 校验和真实 Python 客户端到本机 HTTP 的协议测试。Python fixture、Gateway authority 和 worker 是明确测试替身，不调用模型。另可运行 `python -B -I tests/hermes-plugin-fixture.py` 检查六项插件行为。
 
-完整回归与阶段审查记录见 `docs/reviews/2026-11-12-native-tools-validation.md` 和 `docs/reviews/2026-11-12-native-dispatch-host-validation.md`。文件取证和 HTTP 来源校验不等于操作系统隔离，不能限制 Hermes 在该工具之外的既有工具行为。
+完整回归与阶段审查记录见 `docs/reviews/2026-11-12-native-tools-validation.md`、`docs/reviews/2026-11-12-native-dispatch-host-validation.md` 和 `docs/reviews/2026-11-12-native-authorization-verification.md`。文件取证和 HTTP 来源校验不等于操作系统隔离，不能限制 Hermes 在该工具之外的既有工具行为。
 
 ## T-109 结果读取
 

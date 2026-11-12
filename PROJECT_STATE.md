@@ -1,23 +1,31 @@
 # AGIS 项目状态卡
 
-- 当前阶段：T-113本地闭环完成；`agis-dispatch`已安装到现有默认Hermes profile；T-114生产dispatch service/authority resolver和admission连接生命周期已接线并通过本地回归及no-model真机Gateway探测；真实模型、执行Agent、独立验收Agent与HC-11仍未完成。
+- 当前阶段：T-113本地闭环完成；`agis-dispatch`已安装到现有默认Hermes profile；T-114生产dispatch service/authority resolver、显式授权文件、任务manifest和独立验收状态已接线并通过完整回归；真实模型、执行Agent、独立验收Agent与HC-11仍未完成。
 - 用户来源：2026-11-12明确Hermes分配任务、AGIS连接已有Agent并派发回传，要求重规划实施计划和任务清单。
 - 项目根目录：当前 AGIS 仓库。
-- 基线提交：cba89e3c503c534aa7574b9a43311ba02242819d。
+- 基线提交：b87f7f5f8ed3b8f8c3e5080bc5632842fe6d65b7（本阶段新增提交在完成后记录到DEVLOG）。
 - 开发工作区：C:/Users/Windows/.codex/worktrees/agis-hermes-dispatch/AGIS（Codex管理）；开发分支codex/hermes-dispatch；原快照分支保留。
 - 规则：AGENTS.md；SHA256 37AD45603C473C9BC2F9B89967079F72C8CF9633B72CC8D7EC105FB0F761038A。
 - 需求基线：[架构修订v0.2](docs/superpowers/specs/2026-11-12-hermes-dispatch-design.md)优先；[原需求](docs/AGIS-开发需求文档-2026-11-11.md)未调整FR保留；[复审报告](docs/reviews/AGIS-项目复审与开发建议-2026-11-11.md)。
 - 实施计划：[Hermes主控/AGIS分发](docs/superpowers/plans/2026-11-12-hermes-dispatch.md)；旧可靠交付顺序已替代。
-- 当前任务：T-102至T-113已完成开发与本地验收；T-114处于生产接线已验证、真实闭环未执行状态，根目录TODO是唯一开发状态源，旧编号不用于新实现。
+- 当前任务：T-102至T-113已完成开发与本地验收；T-114的授权、manifest与独立验收生产接线已验证，真实闭环未执行；根目录TODO是唯一开发状态源，旧编号不用于新实现。
 - 技术栈：Node.js ESM、Python Hermes bridge、WebView2；不增加运行时依赖。
 - 如何运行：node agis.mjs web --no-open；启动服务和真实模型验证不属于当前基线检查。
-- 如何测试：Node 20.19.5完整715/715通过、0失败/取消/跳过，70.230秒；T-114原生/分发定向回归87/87通过；T-113 Python协议11/11、15/15和容量/状态定向回归继续通过。
+- 如何测试：Node 20.19.5完整723/723通过、0失败/取消/跳过，61.212秒；T-114派发/授权/生产server/调用链定向72/72通过；T-113 Python协议11/11、15/15和容量/状态定向回归继续通过。
 - 最近完成：T-114把生产dispatch runtime接到真实`startServer`监听端口，贯通原生session冻结、admission handshake、binding provisioning、逐次Gateway authority复核和终态撤销。修复Windows路径大小写、父租约/AbortSignal克隆身份及连接文件删除失败时的撤销顺序。no-model真机Gateway探测确认instance `7d317a59df324a02aeb3db0cb0c0d8f0`、profile `default`、`agis` toolset已加载、`yolo=false`、未覆盖模型/工具且未提交prompt。
-- 下一步：经明确模型预算、执行/验收身份、测试目录和adapter授权，在Hermes原会话完成一次真实执行与独立验收Agent闭环，签发并核验HC-11证据。
+- 下一步：使用用户已选择的最小闭环参数（`codex`执行、`claude`独立验收、2次调用、`hello.txt=AGIS_HC11_OK`），在Hermes原会话完成真实工具call/result并签发HC-11证据。
 - 待核验：真实`agis_*` tool call/result、真实执行/验收Agent、成果采用和原会话回传；OS恢复窗口另列T-115。
-- 最新授权：用户要求先推送计划再开始工作；计划已推送22339dd。用户新增授权：每阶段测试复核通过后自动提交推送、汇报并连续开发；不据此扩大真实模型预算或修改Hermes配置。
+- 最新授权：用户要求先推送计划再开始工作；用户授权每阶段测试复核通过后自动提交推送、汇报并连续开发。用户回复“可以”，在当前上下文中确认真实执行Agent使用`codex`；本轮按2次Agent调用上限、最小临时工作区、`claude`独立验收和明确写入范围执行。
 - 本次新增授权：用户明确同意把已审查插件安装到现有Hermes profile。该授权只覆盖插件文件、启用项和插件刷新，不覆盖付费模型调用。
 - 最后更新：2026-11-12，Codex。
+
+## 2026-11-12 — T-114授权与独立验收接线
+
+- 新增主机侧 native authorization policy 文件加载、严格schema、稳定fingerprint与每工作克隆；默认缺失继续空授权失败关闭，显式路径缺失则启动失败。
+- dispatch task新增执行前后manifest和边界对账；verify使用只读verdict提示词，绑定来源manifest，拒绝验收期改文件、不可解析verdict和通过后的成果漂移。
+- 批次现可签发`verificationStatus=pass`及结构化`verification/evidenceRef`；调用链和页面公开manifest证据，不把Agent进程成功自动提升为验收通过。
+- 定向72/72通过；首次完整回归722/723出现一次不可复现的settings指纹失败，该用例单独连续5轮通过，随后完整723/723通过，61.212秒。
+- 未调用真实模型或Agent，HC-11继续OPEN。下一步使用最小工作区、`codex`执行和`claude`验收完成原Hermes会话真实闭环。
 
 ## 2026-11-12 — T-107完成
 

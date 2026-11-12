@@ -52,6 +52,24 @@ test('task snapshot cannot change while host identity resolution is pending',asy
   mutable.goal='Mutated after the invocation was admitted';
   resolve(null);await result;assert.ok(prompt.includes(task.goal));assert.ok(!prompt.includes(mutable.goal));
 });
+
+test('verification role receives a read-only verdict contract instead of the execute worker contract',async()=>{
+  let prompt;
+  const verify={...task,id:'v1',role:'verify',sourceTaskIds:['t1']};
+  const result=await runNativeDispatch({
+    task:verify,
+    authorization:{verificationPolicy:'session'},
+    adapters:[makeAdapter('codex',async options=>{
+      prompt=options.prompt;
+      return {ok:true,text:'{"status":"ok","verdict":"pass","reason":"verified"}',raw:{processExited:true}};
+    })],
+  });
+  assert.equal(result.ok,true);
+  assert.match(prompt,/独立验收员/);
+  assert.match(prompt,/"verdict":"pass"/);
+  assert.match(prompt,/只读/);
+  assert.doesNotMatch(prompt,/你是一个执行者/);
+});
 test('cancel interrupts a stalled identity resolver before the native call starts',async()=>{
   let resolve,calls=0;const pending=new Promise(r=>resolve=r),controller=new AbortController();
   const work=runNativeDispatch({task,authorization:{verificationPolicy:'identity'},signal:controller.signal,resolveIdentity:()=>pending,adapters:[makeAdapter('codex',async()=>{calls++;return {ok:true};})]});

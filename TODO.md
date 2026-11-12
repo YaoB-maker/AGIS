@@ -131,13 +131,13 @@
 - [!] T-114 原Hermes会话真实分配与回传验收
   类型: 验收
   依赖: T-113
-  文件: docs/reviews/, .agis/本轮真实闭环证据
+  文件: src/native-authorization-policy.mjs, src/native-dispatch-runtime.mjs, src/dispatch.mjs, src/contract.mjs, src/call-chain.mjs, docs/reviews/, .agis/本轮真实闭环证据
   验收: HC-11；已有Hermes→已有执行Agent→独立验收Agent→原会话汇总
   验证: 经授权真实工具call/result、原生进程、成果和采用后核验
   结果: 部分完成（生产接线通过，真实闭环未执行）
-  证据: docs/reviews/2026-11-12-native-dispatch-host-validation.md
-  进展: `agis-dispatch`已安装并启用；生产启动入口已创建dispatch service、host binding和逐次Gateway authority校验，admission连接文件按父工作生命周期签发/撤销。原生/分发定向回归87/87、完整回归715/715和no-model真机Gateway探测通过
-  阻塞: 尚未用真实模型、真实执行Agent和独立验收Agent完成HC-11；默认授权`allowedAdapters=[]`失败关闭，真实派发还需明确测试目录、模型预算、执行/验收身份及授权策略
+  证据: docs/reviews/2026-11-12-native-dispatch-host-validation.md, docs/reviews/2026-11-12-native-authorization-verification.md
+  进展: `agis-dispatch`已安装并启用；生产启动入口已创建dispatch service、host binding和逐次Gateway authority校验，admission连接文件按父工作生命周期签发/撤销。显式授权文件schema/fingerprint、任务前后manifest、只读验收提示词、verdict解析、验收改文件拒绝、最终成果漂移失效和调用链manifest已接线；定向72/72、最终完整回归723/723通过
+  阻塞: 尚未用真实模型、真实执行Agent和独立验收Agent完成HC-11；用户已选择`codex`执行与`claude`独立验收，仍需用最小工作区和显式2调用授权完成原Hermes会话真实回合
 
 - [!] T-115 桌面与操作系统恢复稳定性验收
   类型: 验收
