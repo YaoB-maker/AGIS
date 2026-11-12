@@ -11,3 +11,5 @@ Node调用可导入src/web/client-fetch.mjs的clientFetch，传入绝对本机UR
 服务重启后的明确403 unauthorized_write来自副作用前守卫；客户端可刷新token并对可重放body至多重试1次。其他失败不得自动重发。流式body不可盲目重放。
 
 应用token只解决应用请求来源边界，不授予控制Hermes会话的权限。/api/dispatch还需要独立的X-AGIS-Tool-Token，经过主机resolveContext取得冻结授权；未配置派发服务与绑定时返回503。不得把模型传入的sessionId或应用token提升为主控授权。
+
+T-108原生插件使用POST /api/native-tools：应用token和独立工具token均必需，插件来源与当前Gateway authority都须匹配主机冻结绑定。生产默认未启用，接线与限制见[Hermes原生工具](hermes-native-tools.md)。

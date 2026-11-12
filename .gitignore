@@ -6,6 +6,8 @@ demo-workspace/
 node_modules/
 .worktrees/
 .agis/
+tools/hermes-agis-plugin/connection.json
+__pycache__/
 
 # 系统噪音
 Thumbs.db

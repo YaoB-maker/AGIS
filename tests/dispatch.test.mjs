@@ -25,9 +25,11 @@ function deferred(){let resolve;const promise=new Promise(r=>resolve=r);return {
 test('explicit adapter dispatch is durable, deduplicated and not independently accepted',async t=>{
   const f=fixture(t),s=f.open(),receipt=s.submit(f.input,f.context);
   assert.equal(receipt.accepted,true);assert.equal(receipt.status,'queued');
+  assert.equal(s.usage(f.context).callsUsed,1);assert.equal(s.usage(f.context).reservedMs,1000);
   assert.equal(s.submit(f.input,f.context).batchId,receipt.batchId);
   const r=await done(s,f.context,receipt.batchId);
   assert.equal(f.calls(),1);assert.equal(r.status,'succeeded');
+  assert.equal(s.usage(f.context).callsUsed,1);assert.equal(s.usage(f.context).reservedMs,0);
   assert.equal(r.tasks[0].adapterId,'writer');assert.equal(r.verificationStatus,'not_verified');
   assert.equal(r.tasks[0].result.summary,'stub result');
   const eventIds=r.events.map(e=>e.eventId);assert.deepEqual(eventIds,[...eventIds].sort((a,b)=>a-b));

@@ -89,3 +89,9 @@
 - 接力按工作角色持久0/1累计、继续链继承；任务同ID跨批保留原契约与最多2次尝试。
 - 独立审查发现及项目接入故障均补RED→GREEN；完整npm test 614通过，0失败/取消/跳过，62.3秒。
 - 证据：docs/reviews/2026-11-12-parent-child-dispatch-validation.md。无真实模型、Hermes配置修改或OS重启；下一T-108。
+
+## 2026-11-12 — T-108 原生工具协议
+
+- 交付Hermes原生插件包、主机binding和HTTP工具入口，无新增依赖。来源逐调用读取，session/admission/epoch/generation漂移拒绝，不从模型参数授权。
+- 独立审查两项（撤销竞态、冻结usage）先复现后修复并复核。定向26通过，完整620通过，0失败/取消/跳过，53.7秒。
+- 证据docs/reviews/2026-11-12-native-tools-validation.md。未配置真实resolver、未安装/启用Hermes插件、未调用模型；默认503保持。推送后继续T-109。

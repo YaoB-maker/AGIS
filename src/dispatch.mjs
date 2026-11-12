@@ -172,6 +172,10 @@ export function createDispatchService({cwd,adapters=ADAPTERS,executeTask=execute
     }
   }
   const api={
+    usage(context){
+      gate();const binding=owner(context),ledger=state.ledgers[binding.controllerWorkId]||{};
+      return Object.fromEntries(['callsUsed','activeMs','reservedMs'].map(key=>[key,Math.max(context[key]||0,ledger[key]||0)]));
+    },
     submit(input,context){
       gate();const binding=owner(context),key=digest([binding.controllerWorkId,input?.requestId]);
       const existing=Object.values(state.batches).find(b=>b.requestKey===key);

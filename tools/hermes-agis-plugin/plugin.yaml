@@ -1,0 +1,10 @@
+name: agis-dispatch
+version: 0.1.0
+kind: standalone
+description: Dispatch explicitly chosen native agents through an authorized local AGIS host.
+provides_tools:
+  - agis_capabilities
+  - agis_dispatch
+  - agis_status
+  - agis_wait
+  - agis_cancel

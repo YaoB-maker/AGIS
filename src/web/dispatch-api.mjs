@@ -2,8 +2,36 @@ import {dispatchCapabilities} from '../dispatch-contract.mjs';
 import {redactDiagnostics} from '../diagnostics.mjs';
 
 // Tool credentials resolve to a frozen host context; application tokens never provide that authority.
-export function createDispatchApi({service,resolveContext,capabilities=dispatchCapabilities}={}){
+export function createDispatchApi({service,resolveContext,nativeBindings,capabilities=dispatchCapabilities}={}){
   return async function handle({req,url,json,readBody}){
+    if(url.pathname==='/api/native-tools'){
+      if(req.method!=='POST'){json(405,{code:'invalid_request',error:'POST required'});return true;}
+      if(!service||!nativeBindings){json(503,{code:'dispatch_unavailable',error:'Native tool binding is not enabled'});return true;}
+      try{
+        const body=JSON.parse(await readBody(req));
+        if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(k=>!['operation','arguments','source'].includes(k))||!['capabilities','dispatch','status','wait','cancel'].includes(body.operation)||!body.arguments||typeof body.arguments!=='object'||Array.isArray(body.arguments))throw Object.assign(Error('Invalid native tool envelope'),{code:'invalid_request',statusCode:400});
+        const context=await nativeBindings.resolve(req.headers['x-agis-tool-token'],body.source,{operation:body.operation});
+        if(!context){json(403,{code:'context_unbound',error:'A bound native tool credential is required'});return true;}
+        const args=body.arguments,allowed=body.operation==='wait'?['batchId','after','timeoutMs']:['status','cancel'].includes(body.operation)?['batchId']:[];
+        if(body.operation!=='dispatch'&&Object.keys(args).some(k=>!allowed.includes(k)))throw Object.assign(Error('Unexpected tool arguments'),{code:'invalid_request',statusCode:400});
+        nativeBindings.assertCurrent(context,{operation:body.operation});
+        let result;
+        if(body.operation==='capabilities'){
+          const all=capabilities(),grant=context.authorization;
+          result={...all,adapters:all.adapters.filter(a=>grant.allowedAdapters.includes(a.id)),authorization:{id:grant.id,allowedPaths:grant.allowedPaths,acceptance:grant.acceptance,maxTaskMs:grant.maxTaskMs,maxCalls:grant.maxCalls,maxActiveMs:grant.maxActiveMs},...(service.usage?{usage:service.usage(context)}:{})};
+        }
+        else if(body.operation==='dispatch')result=service.submit(args,context);
+        else{
+          if(typeof args.batchId!=='string'||! /^[a-zA-Z0-9_-]{1,150}$/.test(args.batchId))throw Object.assign(Error('Invalid batch ID'),{code:'invalid_request',statusCode:400});
+          if(body.operation==='status')result=service.get(context,args.batchId);
+          else if(body.operation==='cancel')result=service.cancel(context,args.batchId);
+          else {const {batchId,...wait}=args;result=await service.wait(context,batchId,wait);}
+        }
+        nativeBindings.assertCurrent(context,{operation:body.operation});
+        json(body.operation==='dispatch'?202:200,result);
+      }catch(error){json(error.statusCode||(error instanceof SyntaxError?400:409),{code:error.code||'native_tool_error',error:redactDiagnostics(error.message)});}
+      return true;
+    }
     if(url.pathname!=='/api/dispatch'&&!url.pathname.startsWith('/api/dispatch/'))return false;
     const send=(code,data)=>{json(code,data);return true;};
     if(!service||typeof resolveContext!=='function')return send(503,{code:'dispatch_unavailable',error:'Dispatch tool binding is not enabled'});

@@ -74,14 +74,14 @@
   结果: PASS
   证据: docs/reviews/2026-11-12-parent-child-dispatch-validation.md
 
-- [ ] T-108 接入原生Hermes可调用AGIS工具
+- [x] T-108 接入原生Hermes可调用AGIS工具
   类型: 开发
   依赖: T-102, T-105, T-106, T-107
-  文件: tools/hermes-agis-tool.py或T-102核验后的等价入口, tools/hermes-gateway.py, src/native-hermes.mjs, tests/
+  文件: tools/hermes-agis-plugin/, src/native-tool-bindings.mjs, src/web/dispatch-api.mjs, tests/
   验收: HD-02；沿用原profile，工具调用回执归原会话，不创建替代Agent
   验证: 真实Python工具+fake transport协议测试；配置启用方案单列
-  结果: 未执行
-  证据: 待生成
+  结果: PASS
+  证据: docs/reviews/2026-11-12-native-tools-validation.md
 
 - [ ] T-109 将进度与结果回传原Hermes调用链
   类型: 开发
