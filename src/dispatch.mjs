@@ -1,0 +1,181 @@
+// Internal service. Its context must come from an authenticated host binding, never model arguments.
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import {prepareDispatch,dispatchError} from './dispatch-contract.mjs';
+import {openDispatchStore} from './dispatch-store.mjs';
+import {ADAPTERS} from './adapters/registry.mjs';
+import {executeAll} from './orchestrator.mjs';
+import {redactDiagnostics} from './diagnostics.mjs';
+
+const terminal=new Set(['succeeded','failed','cancelled','execution_unknown']);
+const copy=value=>structuredClone(value);
+function stable(value){if(Array.isArray(value))return value.map(stable);if(value&&typeof value==='object')return Object.fromEntries(Object.keys(value).sort().map(key=>[key,stable(value[key])]));return value;}
+const digest=value=>crypto.createHash('sha256').update(JSON.stringify(stable(value))).digest('hex');
+function clean(value,depth=0){
+  if(depth>12)return '[truncated]';
+  if(typeof value==='string')return redactDiagnostics(value).slice(0,30000);
+  if(Array.isArray(value))return value.slice(0,1000).map(v=>clean(v,depth+1));
+  if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).slice(0,100).map(([key,v])=>[redactDiagnostics(key),clean(v,depth+1)]));
+  return ['boolean','number'].includes(typeof value)||value===null?value:null;
+}
+async function executeNative({task,signal,adapters}){
+  const selected=adapters.find(a=>a.id===task.adapterId);
+  if(!selected)throw dispatchError('invalid_adapter','Adapter is unavailable');
+  const run=async options=>{
+    try{return await selected.run(options);}
+    catch(error){return {ok:false,interrupted:true,error:redactDiagnostics(error.message),text:''};}
+  };
+  const result=await executeAll({tasks:[copy(task)],adapter:task.adapterId,concurrency:1,signal,adapterRunners:{[task.adapterId]:run}});
+  return result.get(task.id).result;
+}
+export function createDispatchService({cwd,adapters=ADAPTERS,executeTask=executeNative,saveState,now=Date.now}={}){
+  if(typeof cwd!=='string')throw dispatchError('invalid_context','Dispatch host directory is required');
+  const store=openDispatchStore(cwd,{saveState});
+  let state=copy(store.state),closed=false,fault=null,scheduled=false,active=null;
+  const promises=new Set();
+  const stamp=()=>new Date(now()).toISOString();
+  const persist=next=>{try{store.save(next);state=next;}catch(error){fault=error;throw error;}};
+  const event=(batch,type,data={})=>{
+    batch.eventSequence=(batch.eventSequence||0)+1;
+    batch.events.push({eventId:batch.eventSequence,time:stamp(),type,...data});
+    batch.events=batch.events.slice(-200);batch.updatedAt=stamp();
+  };
+  try{
+    for(const batch of Object.values(state.batches)){
+      if(!terminal.has(batch.status)){
+        batch.status='execution_unknown';batch.reason='restart_unreconciled';
+        for(const task of batch.tasks)if(!terminal.has(task.status))task.status='execution_unknown';
+        event(batch,'recovery_unknown');
+      }
+    }
+    persist(state);
+  }catch(error){store.close();throw error;}
+  function gate(){
+    if(closed)throw dispatchError('service_closed','Dispatch service is closed');
+    if(fault)throw dispatchError('persistence_failed','State persistence failed; execution blocked');
+  }
+  function owner(context){
+    if(!context||!['controllerWorkId','sessionId','admissionId'].every(k=>typeof context[k]==='string'&&context[k])||typeof context.workspaceRoot!=='string'||!context.authorization?.id)throw dispatchError('invalid_context','A trusted host context is required');
+    return {controllerWorkId:context.controllerWorkId,sessionId:context.sessionId,admissionId:context.admissionId,workspaceRoot:fs.realpathSync(context.workspaceRoot),authorizationId:context.authorization.id};
+  }
+  function owned(context,id){
+    gate();const batch=state.batches[id];
+    if(!batch)throw dispatchError('not_found','Unknown dispatch batch');
+    if(digest(owner(context))!==digest(batch.owner))throw dispatchError('context_mismatch','Batch belongs to another host context');
+    return batch;
+  }
+  function view(batch,after=0){
+    if(!Number.isSafeInteger(after)||after<0)throw dispatchError('invalid_request','Invalid event cursor');
+    return copy({...batch,events:batch.events.filter(e=>e.eventId>after),cursor:batch.eventSequence});
+  }
+  function update(id,work){const next=copy(state);work(next.batches[id],next);persist(next);}
+  function releaseUnstarted(batch,next,status,reason){
+    const ledger=next.ledgers[batch.contract.controllerWorkId];
+    for(const task of batch.tasks)if(task.status==='queued'){
+      ledger.reservedMs-=task.reservedMs;task.reservedMs=0;
+      task.status=status;task.reason=reason;
+    }
+  }
+  function unknown(){return Object.values(state.batches).some(b=>b.status==='execution_unknown');}
+  function queue(){if(scheduled||closed||fault)return;scheduled=true;queueMicrotask(()=>{scheduled=false;pump();});}
+  function pump(){
+    if(active||closed||fault||unknown())return;
+    const batch=Object.values(state.batches).find(b=>b.status==='queued');
+    if(!batch)return;
+    const controller=new AbortController();
+    active={id:batch.batchId,controller};
+    const work=advance(batch.batchId,controller.signal).catch(error=>{
+      try{update(batch.batchId,b=>{b.status='execution_unknown';b.reason='host_error';event(b,'execution_unknown',{reason:redactDiagnostics(error.message)});});}
+      catch{fault ||= error;}
+    }).finally(()=>{active=null;promises.delete(work);queue();});
+    promises.add(work);
+  }
+  async function advance(id,signal){
+    update(id,b=>{b.status='running';event(b,'batch_started');});
+    while(true){
+      let batch=state.batches[id];
+      if(signal.aborted){
+        update(id,(b,next)=>{releaseUnstarted(b,next,'cancelled','user_stopped');b.status='cancelled';event(b,'batch_cancelled');});
+        return;
+      }
+      const task=batch.tasks.find(t=>t.status==='queued'&&t.dependsOn.every(dep=>batch.tasks.find(other=>other.id===dep).status==='succeeded'));
+      if(!task){
+        update(id,(b,next)=>{
+          releaseUnstarted(b,next,'failed','dependency_failed');
+          b.status=b.tasks.every(t=>t.status==='succeeded')?'succeeded':'failed';event(b,'batch_finished',{status:b.status});
+        });return;
+      }
+      const began=now(),attemptId=crypto.randomUUID();
+      update(id,b=>{const t=b.tasks.find(t=>t.id===task.id);t.status='running';t.attemptId=attemptId;t.startedAt=stamp();event(b,'task_started',{taskId:task.id,adapterId:task.adapterId,attemptId});});
+      let result,timer;
+      const taskControl=new AbortController(),combined=AbortSignal.any([signal,taskControl.signal]);
+      try{
+        timer=setTimeout(()=>{
+          if(signal.aborted)return;
+          try{update(id,b=>{b.status='stopping';event(b,'task_timeout',{taskId:task.id});});}
+          catch{/* Persistence failure retains the service gate. Cancellation must still reach the runner. */}
+          taskControl.abort(new Error('task_budget_exhausted'));
+        },task.budgetMs);
+        result=await executeTask({task:copy(task),contract:copy(batch.contract),signal:combined,adapters});
+        if(!result||typeof result!=='object')throw Error('Executor returned no structured result');
+      }catch(error){
+        // Once a call may have started, absence of an exit receipt is not proof it stopped.
+        result={status:'interrupted',summary:redactDiagnostics(error.message),execution:{interrupted:true}};
+      }finally{clearTimeout(timer);}
+      const isUnknown=result.status==='interrupted'||result.stopUnconfirmed===true||result.execution?.interrupted===true;
+      const expired=!signal.aborted&&(taskControl.signal.aborted||now()-began>task.budgetMs);
+      const status=isUnknown?'execution_unknown':expired?'failed':signal.aborted||result.status==='cancelled'?'cancelled':result.status==='ok'?'succeeded':'failed';
+      update(id,(b,next)=>{
+        const t=b.tasks.find(t=>t.id===task.id);
+        t.status=status;t.result=clean(result);t.finishedAt=isUnknown?null:stamp();
+        if(expired)t.reason='task_budget_exhausted';
+        const ledger=next.ledgers[b.contract.controllerWorkId],used=Math.max(0,now()-began);
+        if(!isUnknown){ledger.reservedMs-=t.reservedMs;t.reservedMs=0;ledger.activeMs+=used;}
+        event(b,'task_finished',{taskId:task.id,status});
+        if(isUnknown){b.status='execution_unknown';b.reason='executor_exit_unconfirmed';event(b,'execution_unknown');}
+      });
+      if(isUnknown)return;
+    }
+  }
+  const api={
+    submit(input,context){
+      gate();const binding=owner(context),key=digest([binding.controllerWorkId,input?.requestId]);
+      const existing=Object.values(state.batches).find(b=>b.requestKey===key);
+      const inputHash=digest(input);
+      if(existing){
+        if(digest(binding)!==digest(existing.owner))throw dispatchError('context_mismatch','Request belongs to another context');
+        if(existing.inputHash!==inputHash||existing.contract.authorization.revision!==context.authorization.revision||existing.contract.authorization.policyHash!==context.authorization.policyHash)throw dispatchError('request_conflict','Request ID is already used for a different contract');
+        return {accepted:true,...view(existing)};
+      }
+      if(unknown())throw dispatchError('execution_unknown','Unconfirmed execution blocks new dispatch');
+      const ledger=state.ledgers[binding.controllerWorkId]||{callsUsed:0,activeMs:0,reservedMs:0};
+      const adjusted={...context,callsUsed:Math.max(context.callsUsed,ledger.callsUsed),activeMs:Math.max(context.activeMs,ledger.activeMs),reservedMs:Math.max(context.reservedMs,ledger.reservedMs)};
+      const contract=prepareDispatch(input,adjusted,{adapters});
+      const batchId=crypto.randomUUID(),batch={batchId,requestKey:key,inputHash,owner:binding,contract,status:'queued',verificationStatus:'not_verified',createdAt:stamp(),events:[],eventSequence:0,tasks:contract.tasks.map(task=>({...task,status:'queued',result:null,reservedMs:task.budgetMs}))};
+      event(batch,'batch_accepted');
+      const next=copy(state);next.batches[batchId]=batch;
+      next.ledgers[binding.controllerWorkId]={...ledger,callsUsed:adjusted.callsUsed+contract.tasks.length,activeMs:adjusted.activeMs,reservedMs:adjusted.reservedMs+contract.tasks.reduce((sum,t)=>sum+t.budgetMs,0)};
+      persist(next);queue();return {accepted:true,...view(batch)};
+    },
+    get(context,id,{after=0}={}){return view(owned(context,id),after);},
+    async wait(context,id,{after=0,timeoutMs=1000}={}){
+      if(!Number.isSafeInteger(timeoutMs)||timeoutMs<0||timeoutMs>30000)throw dispatchError('invalid_request','Wait must be between 0 and 30000 ms');
+      const until=Date.now()+timeoutMs;
+      while(true){const batch=owned(context,id);if(terminal.has(batch.status)||Date.now()>=until)return view(batch,after);await new Promise(r=>setTimeout(r,Math.min(10,until-Date.now())));}
+    },
+    cancel(context,id){
+      const batch=owned(context,id);if(terminal.has(batch.status))return view(batch);
+      const running=active?.id===id;
+      update(id,(b,next)=>{b.status=running?'stopping':'cancelled';releaseUnstarted(b,next,'cancelled','user_stopped');event(b,'cancel_requested');});
+      if(running)active.controller.abort(new Error('user_stopped'));
+      return view(state.batches[id]);
+    },
+    busy:()=>Boolean(active||unknown()||fault),
+    async close(){
+      if(closed)return;closed=true;
+      if(active)active.controller.abort(new Error('service_closed'));
+      await Promise.allSettled([...promises]);store.close();
+    },
+  };
+  return api;
+}

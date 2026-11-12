@@ -38,16 +38,16 @@
   结果: PASS
   证据: docs/reviews/2026-11-12-dispatch-contract-validation.md
 
-- [ ] T-104 实现无模型派发与持久回执
+- [x] T-104 实现无模型派发与持久回执
   类型: 开发
   依赖: T-103
   文件: src/dispatch.mjs, src/dispatch-store.mjs, tests/dispatch.test.mjs
   验收: HD-01/04；HC-01/02/03/07；plannerCalls=0，指定适配器直达
   验证: 幂等四窗口、重复ID冲突、结果状态单元与集成测试
-  结果: 未执行
-  证据: 待生成
+  结果: PASS
+  证据: docs/reviews/2026-11-12-dispatch-service-validation.md
 
-- [ ] T-105 实现可信工具/API入口与脱敏
+- [/] T-105 实现可信工具/API入口与脱敏
   类型: 开发
   依赖: T-104
   文件: src/web/dispatch-api.mjs, src/web/server.mjs, src/diagnostics.mjs, src/native-hermes.mjs, tests/
