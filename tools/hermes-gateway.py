@@ -4,6 +4,7 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import threading
 import time
@@ -82,6 +83,39 @@ def canonical_workspace(value):
     except (OSError, ValueError) as error:
         raise RuntimeError("Hermes 工作目录不存在或不可核验") from error
     return str(root)
+
+
+def read_session_identity(home, session_id, expected_profile=None):
+    """Read the stable local route for one native session from Hermes state, read-only."""
+    if not isinstance(session_id, str) or not session_id:
+        raise RuntimeError("Hermes 会话标识缺失，无法建立工具绑定")
+    database = Path(home) / "state.db"
+    try:
+        if not database.is_file():
+            raise OSError("missing state database")
+        uri = database.resolve().as_uri() + "?mode=ro"
+        connection = sqlite3.connect(uri, uri=True, timeout=2)
+        try:
+            connection.row_factory = sqlite3.Row
+            row = connection.execute(
+                "SELECT session_key, cwd, profile_name FROM sessions WHERE id = ?",
+                (session_id,),
+            ).fetchone()
+        finally:
+            connection.close()
+    except (OSError, sqlite3.Error) as error:
+        raise RuntimeError("Hermes 本地会话身份不可核验") from error
+    if row is None:
+        raise RuntimeError("Hermes 本地会话身份不存在")
+    session_key = row["session_key"]
+    profile = row["profile_name"] or expected_profile
+    if not isinstance(session_key, str) or not session_key:
+        raise RuntimeError("Hermes 稳定 session_key 缺失")
+    if not isinstance(profile, str) or not profile:
+        raise RuntimeError("Hermes profile 身份缺失")
+    if expected_profile and profile != expected_profile:
+        raise RuntimeError("Hermes profile 身份与本地会话记录不一致")
+    return {"sessionKey": session_key, "workspaceRoot": row["cwd"], "profile": profile}
 
 
 def validate_snapshot_workspace(snapshot, workspace_path, binding, expected_sid=None):
@@ -181,6 +215,46 @@ def format_native_proof(receipt, sid, admission, actual, gateway_instance, allow
     if all(key in result for key in ("gatewayInstanceId", "gatewayEpoch")) and ("executionGeneration" in result or allow_generationless) and receipt.get("status") in ("queued", "started", "unknown", "terminal"):
         result.update(ok=receipt["status"] != "unknown", status=receipt["status"], outcome=receipt.get("outcome"))
     return result
+
+
+async def await_started_receipt(client, sid, admission, state, max_polls=40, wait=None):
+    """Wait until the submitted admission has an explicit started generation."""
+    wait = wait or asyncio.sleep
+    for attempt in range(max(1, min(40, max_polls))):
+        receipt = validate_original_receipt(
+            await client.rpc("prompt.receipt", session_id=sid, admission_id=admission),
+            sid, admission, state,
+        )
+        status = receipt.get("status")
+        if status == "started":
+            if (not PromptGenerations.valid_generation(receipt.get("authority_epoch"))
+                    or not PromptGenerations.valid_generation(receipt.get("execution_generation"))):
+                raise RuntimeError("Hermes started 回执缺少权威代次，不能启用工具")
+            return receipt
+        if status != "queued":
+            raise RuntimeError("Hermes 回合未进入可绑定执行状态")
+        if attempt + 1 < max(1, min(40, max_polls)):
+            await wait(0.25)
+    raise RuntimeError("Hermes 回合尚未取得 started 权威回执")
+
+
+async def wait_for_handshake_command(commands, expected, admission=None, timeout=10, wait=None):
+    """Wait for one host handshake command; stop wins and unrelated commands are ignored."""
+    read = wait or asyncio.wait_for
+    while True:
+        try:
+            command = await read(commands.get(), timeout)
+        except asyncio.TimeoutError as error:
+            raise RuntimeError("Hermes 主机握手超时，未授权工具执行") from error
+        if not isinstance(command, dict):
+            continue
+        if command.get("type") == "stop":
+            return None
+        if command.get("type") != expected:
+            continue
+        if expected == "native_admission_ack" and command.get("admissionId") != admission:
+            raise RuntimeError("Hermes 主机回执不属于当前 admission")
+        return command
 
 
 async def inspect_native_state(client, request, state, binding, gateway_instance=None):
@@ -305,22 +379,59 @@ async def run(request):
             state["gateway_instance_id"] = gateway_instance
         save(state_file, state)
         info = snapshot.get("info", {})
+        identity = read_session_identity(HOME, sid, info.get("profile_name"))
+        profile = info.get("profile_name") or identity["profile"]
+        for key, expected in (("session_key", identity["sessionKey"]),
+                              ("profile", identity["profile"])):
+            if binding.get(key) and binding[key] != expected:
+                raise RuntimeError("Hermes 稳定会话身份与既有绑定不一致")
+        if identity["workspaceRoot"]:
+            if os.path.normcase(canonical_workspace(identity["workspaceRoot"])) != os.path.normcase(actual_cwd):
+                raise RuntimeError("Hermes 本地会话目录与 Gateway 快照不一致")
         if not binding:
-            binding = {"session_id": sid, "profile_home": str(HOME), "model": info.get("model"), "cwd": actual_cwd}
+            binding = {"session_id": sid, "session_key": identity["sessionKey"],
+                       "profile": profile, "profile_home": str(HOME),
+                       "model": info.get("model"), "cwd": actual_cwd}
             save(binding_file, binding)
-        emit("native_session", sessionId=sid, model=info.get("model"), cwd=actual_cwd,
-             profile=info.get("profile_name"), gateway=discovery.endpoint.api_origin)
+        # The native Gateway runner supplies its stable session_key as task_id to the
+        # agent turn. Keep both private identifiers for the host-side binding check.
+        task_id = identity["sessionKey"]
+        emit("native_session", sessionId=sid, taskId=task_id,
+             sessionKey=identity["sessionKey"], model=info.get("model"), cwd=actual_cwd,
+             profile=profile, gateway=discovery.endpoint.api_origin)
         await asyncio.sleep(0)
-        requested_stop = stop_queued() or requested_stop
+        if request.get("requires_native_binding") is not True:
+            requested_stop = stop_queued() or requested_stop
         if requested_stop and not state.get("admission_id"):
             emit("result", ok=False, text="", outcome="interrupted", sessionId=sid, error="已停止，未提交请求")
             return
+        if request.get("requires_native_binding") is True:
+            ready = await wait_for_handshake_command(commands, "native_session_ready")
+            if ready is None:
+                emit("result", ok=False, text="", outcome="interrupted", sessionId=sid,
+                     error="已停止，未提交请求")
+                return
+        handshake_stop = False
         admission = await admit_original_prompt(client, request, state, snapshot, lambda value: save(state_file, value))
+        if request.get("requires_native_binding") is True:
+            receipt = await await_started_receipt(client, sid, admission, state)
+            proof = format_native_proof(receipt, sid, admission, actual_cwd, gateway_instance)
+            proof.update(taskId=task_id, sessionKey=identity["sessionKey"],
+                         profile=profile, status="started", ok=True)
+            emit("native_admission", **proof)
+            acknowledgement = await wait_for_handshake_command(
+                commands, "native_admission_ack", admission=admission,
+            )
+            if acknowledgement is None:
+                await client.rpc("prompt.cancel", session_id=sid, admission_id=admission)
+                handshake_stop = True
         emit("status", text="Hermes 已接收任务，正在处理")
         pending = PromptGenerations()
         replay = {"needed": True}
-        stopping = False
-        cancel_at = None
+        stopping = handshake_stop
+        cancel_at = time.monotonic() if handshake_stop else None
+        if handshake_stop:
+            emit("status", text="已向本回合发送停止请求，等待 Hermes 确认")
         if requested_stop:
             stopping = True
             cancel_at = time.monotonic()

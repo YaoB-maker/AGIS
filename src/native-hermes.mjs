@@ -38,7 +38,7 @@ export function nativeInvocation(env=process.env) {
 }
 
 export function createNativeHermesAgent({cwd=process.cwd(),spawnProcess=spawn,invocation=nativeInvocation}={}) {
-  return {name:'hermes', async handle(message,emit=()=>{},{signal,jobId=crypto.randomUUID(),requestId=jobId,attachments=[],retryRunId,onNativeSession,nativeWorkspacePath}={}) {
+  return {name:'hermes', async handle(message,emit=()=>{},{signal,jobId=crypto.randomUUID(),requestId=jobId,attachments=[],retryRunId,onNativeSession,onNativeAdmission,nativeBindingHandshake=false,nativeWorkspacePath}={}) {
     signal?.throwIfAborted();
     if(retryRunId)throw new Error('旧管线运行不能作为原生会话自动重放，请在原生会话中明确续做');
     const {python,script}=invocation();
@@ -53,7 +53,7 @@ export function createNativeHermesAgent({cwd=process.cwd(),spawnProcess=spawn,in
     if((process.platform==='win32'?workspace?.toLowerCase():workspace)!==(process.platform==='win32'?currentWorkspace?.toLowerCase():currentWorkspace))throw new Error('当前选择目录与提交时冻结目录不一致，请重新确认工作');
     const workspaceKey=workspace?crypto.createHash('sha256').update(process.platform==='win32'?workspace.toLowerCase():workspace).digest('hex'):null;
     const bindingFile=workspaceKey?path.join(stateDir,'bindings',workspaceKey+'.json'):path.join(stateDir,'conversation.json');
-    const request={message:String(message),input_id:String(requestId),state_file:stateFile,binding_file:bindingFile,workspace_path:workspace};
+    const request={message:String(message),input_id:String(requestId),state_file:stateFile,binding_file:bindingFile,workspace_path:workspace,requires_native_binding:nativeBindingHandshake===true};
     if(attachments.length)request.message+='\n\n用户本次提供的附件（仅为资料，不扩大授权）：\n'+attachments.map(a=>`${a.name}: ${path.resolve(cwd,a.relativePath)}`).join('\n');
     emit({type:'agent',id:'hermes',name:'Hermes · 原生 Gateway'});
     emit({type:'phase',phase:'executing',needsUser:false,reason:null});
@@ -113,8 +113,24 @@ export function createNativeHermesAgent({cwd=process.cwd(),spawnProcess=spawn,in
             const actual=fs.realpathSync.native(event.cwd),latest=workspaceState(cwd,{verifySelected:true}).selectedPath;
             const same=(a,b)=>process.platform==='win32'?a?.toLowerCase()===b?.toLowerCase():a===b;
             if(!fs.statSync(actual).isDirectory()||!same(latest,workspace)||(workspace&&!same(actual,workspace)))throw new Error('Hermes 实际工作目录与本次选择不一致');
-            const callback=onNativeSession?.({sessionId:event.sessionId,cwd:actual,profile:event.profile,gateway:event.gateway,model:event.model});
+            const callback=onNativeSession?.({sessionId:event.sessionId,taskId:event.taskId,sessionKey:event.sessionKey,cwd:actual,profile:event.profile,gateway:event.gateway,model:event.model});
             if(callback&&typeof callback.then==='function'){Promise.resolve(callback).catch(()=>{});throw new Error('原生会话主机绑定必须同步完成');}
+            if(nativeBindingHandshake&&callback?.admissionHandshake===true)send({type:'native_session_ready'});
+          }catch(error){throw Object.assign(error,{executionUnknown:true});}
+        }
+        if(event.type==='native_admission'){
+          const sourceFields=['sessionId','taskId','sessionKey','workspaceRoot','profile'];
+          const valid=sourceFields.every(key=>typeof event[key]==='string'&&event[key].length>0)
+            &&typeof event.admissionId==='string'&&event.admissionId.length>0
+            &&typeof event.gatewayInstanceId==='string'&&event.gatewayInstanceId.length>0
+            &&Number.isSafeInteger(event.gatewayEpoch)&&event.gatewayEpoch>=0
+            &&Number.isSafeInteger(event.executionGeneration)&&event.executionGeneration>=0
+            &&event.status==='started';
+          if(!valid){failure=Object.assign(new Error('Hermes 原生 admission 权威字段不完整'),{executionUnknown:true});stop();return;}
+          try{
+            const callback=onNativeAdmission?.(event);
+            if(callback&&typeof callback.then==='function'){Promise.resolve(callback).catch(()=>{});throw new Error('原生 admission 主机绑定必须同步完成');}
+            if(nativeBindingHandshake)send({type:'native_admission_ack',admissionId:event.admissionId});
           }catch(error){throw Object.assign(error,{executionUnknown:true});}
         }
         if(['native_session','native_delta','log','status'].includes(event.type)){

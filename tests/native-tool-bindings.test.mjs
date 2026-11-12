@@ -45,3 +45,28 @@ test('revocation between asynchronous authority resolution and service invocatio
   await api({req:{method:'POST',headers:{'x-agis-tool-token':token}},url:new URL('http://127.0.0.1/api/native-tools'),readBody:async()=>JSON.stringify({operation:'dispatch',arguments:{},source:f.source}),json:(_status,result)=>{code=result.code;}});
   assert.equal(submitted,0);assert.equal(code,'context_unbound');
 });
+
+test('provisional host connection waits for the post-submit admission proof',async t=>{
+  const cwd=fs.mkdtempSync(path.join(os.tmpdir(),'agis-native-pending-'));t.after(()=>fs.rmSync(cwd,{recursive:true,force:true}));
+  const source={sessionId:'native1',taskId:'native1',sessionKey:'gui:native1',workspaceRoot:cwd,profile:'default'};
+  const context={controllerWorkId:'work1',sessionId:'native1',workspaceRoot:cwd,authorization:{id:'approval1'},callsUsed:0,activeMs:0,reservedMs:0};
+  const proof={...source,admissionId:'admit1',gatewayInstanceId:'gateway1',gatewayEpoch:2,executionGeneration:3,status:'started',controllerWorkId:'work1'};
+  const bindings=createNativeToolBindings({verifyCurrent:async()=>proof,pendingTimeoutMs:1000});t.after(()=>bindings.close());
+  const token=bindings.bindPending(context,source);let resolved=false;
+  const pending=bindings.resolve(token,source,{operation:'status'}).then(value=>{resolved=true;return value;});
+  await new Promise(resolve=>setTimeout(resolve,20));assert.equal(resolved,false);
+  bindings.provision(token,proof);
+  const value=await pending;assert.equal(value.admissionId,'admit1');assert.equal(value.authorization.id,'approval1');
+});
+
+test('unprovisioned or revoked provisional credentials fail closed',async t=>{
+  const cwd=fs.mkdtempSync(path.join(os.tmpdir(),'agis-native-pending-fail-'));t.after(()=>fs.rmSync(cwd,{recursive:true,force:true}));
+  const source={sessionId:'native1',taskId:'native1',sessionKey:'gui:native1',workspaceRoot:cwd,profile:'default'};
+  const context={controllerWorkId:'work1',sessionId:'native1',workspaceRoot:cwd,authorization:{id:'approval1'},callsUsed:0,activeMs:0,reservedMs:0};
+  const bindings=createNativeToolBindings({verifyCurrent:async()=>null,pendingTimeoutMs:10});t.after(()=>bindings.close());
+  const expired=bindings.bindPending(context,source);
+  await assert.rejects(bindings.resolve(expired,source,{operation:'status'}),error=>error.code==='context_unbound');
+  const revoked=bindings.bindPending(context,source),pending=bindings.resolve(revoked,source,{operation:'status'});
+  bindings.revokeController('work1');
+  await assert.rejects(pending,error=>error.code==='context_unbound');
+});

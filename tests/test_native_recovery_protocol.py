@@ -4,6 +4,7 @@ import asyncio
 import os
 import json
 import io
+import sqlite3
 import time
 from types import SimpleNamespace
 from pathlib import Path
@@ -18,14 +19,22 @@ class NativeRecoveryTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.other = self.root / "other"
         self.other.mkdir()
+        database = self.root / "state.db"
+        connection = sqlite3.connect(database)
+        connection.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, session_key TEXT, cwd TEXT, profile_name TEXT)")
+        connection.execute("INSERT INTO sessions VALUES (?, ?, ?, ?)",
+                           ("original", "gui:original", str(self.root), "default"))
+        connection.commit()
+        connection.close()
         tree = ast.parse((Path(__file__).resolve().parents[1] / "tools/hermes-gateway.py").read_text(encoding="utf-8"))
         self.tree = tree
         names = {"PromptGenerations", "canonical_workspace", "validate_snapshot_workspace", "validate_recovery_state",
                  "open_native_session", "admit_original_prompt", "inspect_native_state", "validate_original_receipt",
                  "refresh_prompt_snapshot", "run", "inspect", "read_existing_native_receipt", "format_native_proof",
-                 "stop_existing_native_state", "stop_existing"}
+                 "stop_existing_native_state", "stop_existing", "read_session_identity",
+                 "await_started_receipt", "wait_for_handshake_command"}
         nodes = [node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name in names]
-        self.scope = {"Path": Path, "os": os}
+        self.scope = {"Path": Path, "os": os, "sqlite3": sqlite3, "asyncio": asyncio}
         exec(compile(ast.Module(body=nodes, type_ignores=[]), "native-recovery", "exec"), self.scope)
         for name in names:
             self.assertTrue(name in self.scope, "missing recovery branch: " + name)
@@ -59,6 +68,138 @@ class NativeRecoveryTests(unittest.TestCase):
             with self.subTest(state=state), self.assertRaises(RuntimeError):
                 asyncio.run(self.scope["open_native_session"](client, self.request, state, self.binding))
             self.assertEqual(calls, [])
+
+    def test_session_identity_comes_from_the_read_only_hermes_state_row(self):
+        connection = sqlite3.connect(self.root / "state.db")
+        connection.execute("INSERT INTO sessions VALUES (?, ?, ?, ?)",
+                           ("identity", "gui:stable-route", str(self.root), "default"))
+        connection.commit()
+        connection.close()
+        identity = self.scope["read_session_identity"](self.root, "identity", "default")
+        self.assertEqual(identity, {"sessionKey": "gui:stable-route",
+                                    "workspaceRoot": str(self.root), "profile": "default"})
+        with self.assertRaises(RuntimeError):
+            self.scope["read_session_identity"](self.root, "identity", "other")
+        with self.assertRaises(RuntimeError):
+            self.scope["read_session_identity"](self.root, "missing")
+
+    def test_started_receipt_requires_explicit_authority_and_waits_while_queued(self):
+        sid, admission = "original", "admitted"
+        queued = {"admission_id": admission, "ref": {"session_id": sid}, "status": "queued"}
+        started = {**queued, "status": "started", "authority_epoch": 7, "execution_generation": 3}
+        class Client:
+            def __init__(self):
+                self.receipts = [queued, started]
+            async def rpc(self, method, **values):
+                self.assertion = (method, values)
+                return self.receipts.pop(0)
+        client, waits = Client(), []
+        async def wait(seconds):
+            waits.append(seconds)
+        self.assertEqual(asyncio.run(self.scope["await_started_receipt"](
+            client, sid, admission, {}, max_polls=3, wait=wait)), started)
+        self.assertEqual(waits, [0.25])
+        for receipt in ({**started, "authority_epoch": None},
+                        {**started, "execution_generation": None},
+                        {**queued, "status": "terminal", "outcome": "completed"}):
+            class BadClient:
+                async def rpc(self, method, **values):
+                    return receipt
+            with self.assertRaises(RuntimeError):
+                asyncio.run(self.scope["await_started_receipt"](
+                    BadClient(), sid, admission, {}, max_polls=1))
+
+    def test_handshake_waits_for_exact_ack_and_stop_wins(self):
+        async def read(awaitable, timeout):
+            self.assertEqual(timeout, 10)
+            return await awaitable
+        async def scenario(first):
+            queue = asyncio.Queue()
+            for command in first:
+                queue.put_nowait(command)
+            return await self.scope["wait_for_handshake_command"](
+                queue, "native_admission_ack", admission="admitted", wait=read)
+        self.assertEqual(asyncio.run(scenario([
+            {"type": "native_session_ready"},
+            {"type": "native_admission_ack", "admissionId": "admitted"},
+        ]))["admissionId"], "admitted")
+        self.assertIsNone(asyncio.run(scenario([{"type": "stop"}])))
+        with self.assertRaises(RuntimeError):
+            asyncio.run(scenario([
+                {"type": "native_admission_ack", "admissionId": "other"},
+            ]))
+
+    def test_real_run_submits_only_after_session_ready_and_emits_full_admission_before_ack(self):
+        state_file, binding_file = self.root / "handshake-state.json", self.root / "handshake-binding.json"
+        snapshot = {"session_id": "original", "info": {
+            "cwd": str(self.root), "model": "fixture", "profile_name": "default",
+        }, "pending": [], "prompts": []}
+        started = {"admission_id": "handshake-admission", "ref": {"session_id": "original"},
+                   "status": "started", "authority_epoch": 7, "execution_generation": 3}
+        terminal = {**started, "status": "terminal", "outcome": "completed",
+                    "result": {"final_response": "fixture done"}}
+        calls = []
+        class Client:
+            def __init__(self):
+                self.events = asyncio.Queue()
+                self.receipts = 0
+            async def rpc(self, method, **values):
+                calls.append((method, values))
+                if method in ("session.create", "session.resume"):
+                    return snapshot
+                if method == "prompt.submit":
+                    return started
+                if method == "prompt.receipt":
+                    self.receipts += 1
+                    return started if self.receipts == 1 else terminal
+                raise AssertionError(method)
+        client = Client()
+        commands, events = asyncio.Queue(), []
+        class Connector:
+            async def __aenter__(self):
+                return client
+            async def __aexit__(self, *args):
+                return False
+        async def refresh(*args, **kwargs):
+            return True
+        def emit(event_type, **values):
+            event = {"type": event_type, **values}
+            events.append(event)
+            if event_type == "native_session":
+                commands.put_nowait({"type": "native_session_ready"})
+            elif event_type == "native_admission":
+                self.assertEqual(event["sessionKey"], "gui:original")
+                self.assertEqual(event["taskId"], "gui:original")
+                commands.put_nowait({"type": "native_admission_ack",
+                                     "admissionId": event["admissionId"]})
+        endpoint = SimpleNamespace(instance_id="host", api_origin="http://127.0.0.1")
+        runtime = SimpleNamespace(
+            Queue=lambda: commands, sleep=asyncio.sleep,
+            get_running_loop=asyncio.get_running_loop,
+            wait_for=asyncio.wait_for, TimeoutError=asyncio.TimeoutError,
+        )
+        self.scope.update(asyncio=runtime, json=json, sys=SimpleNamespace(stdin=io.StringIO()), time=time,
+                          threading=SimpleNamespace(Thread=lambda **kwargs: SimpleNamespace(start=lambda: None)),
+                          HOME=self.root, discover_gateway_endpoint=lambda *args, **kwargs: SimpleNamespace(state="ready", endpoint=endpoint),
+                          connect_gateway=lambda **kwargs: Connector(), refresh_prompt_snapshot=refresh,
+                          emit=emit, save=lambda file, data: file.write_text(json.dumps(data), encoding="utf-8"))
+        request = {**self.request, "state_file": str(state_file), "binding_file": str(binding_file),
+                   "requires_native_binding": True}
+        asyncio.run(self.scope["run"](request))
+        self.assertEqual([method for method, _ in calls],
+                         ["session.create", "prompt.submit", "prompt.receipt", "prompt.receipt"])
+        types = [event["type"] for event in events]
+        self.assertLess(types.index("native_session"), types.index("native_admission"))
+        self.assertLess(types.index("native_admission"), types.index("status"))
+        admission = next(event for event in events if event["type"] == "native_admission")
+        self.assertEqual(admission["admissionId"], "handshake-admission")
+        self.assertEqual(admission["gatewayInstanceId"], "host")
+        self.assertEqual(admission["gatewayEpoch"], 7)
+        self.assertEqual(admission["executionGeneration"], 3)
+        self.assertEqual(admission["workspaceRoot"], str(self.root.resolve()))
+        saved_binding = json.loads(binding_file.read_text(encoding="utf-8"))
+        self.assertEqual(saved_binding["session_key"], "gui:original")
+        self.assertEqual(saved_binding["profile"], "default")
 
     def test_submission_crash_windows_do_not_replay_an_uncertain_attempt(self):
         client, calls = self.client()

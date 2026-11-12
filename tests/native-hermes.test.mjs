@@ -179,6 +179,28 @@ test('主机绑定回调失败会停止并保留executionUnknown',async t=>{
  assert.equal(f.commands.filter(c=>c.type==='stop').length,1);
 });
 
+test('native admission handshake installs the host capability before prompt submission and acknowledges authority',async t=>{
+  const source={sessionId:'native-handshake',taskId:'native-handshake',sessionKey:'gui:native-handshake',workspaceRoot:'',profile:'default'};
+  let proof;
+  const f=fixture(t,(c,send,close)=>{
+    if(c.message)send({type:'native_session',...source,cwd:f.cwd,model:'fixture'});
+    if(c.type==='native_session_ready')send({type:'native_admission',...proof});
+    if(c.type==='native_admission_ack'){send({type:'result',ok:true,text:'fixture',outcome:'completed'});close();}
+  });
+  source.workspaceRoot=f.cwd;
+  proof={...source,admissionId:'admit-handshake',gatewayInstanceId:'gateway1',gatewayEpoch:1,executionGeneration:1,status:'started'};
+  let prepared,admitted;
+  await f.agent.handle('fixture',f.emit,{
+    onNativeSession:value=>{prepared=value;return {admissionHandshake:true};},
+    onNativeAdmission:value=>{admitted=value;},
+    nativeBindingHandshake:true,
+  });
+  assert.equal(prepared.sessionId,'native-handshake');
+  assert.equal(prepared.taskId,'native-handshake');
+  assert.equal(admitted.admissionId,'admit-handshake');
+  assert.deepEqual(f.commands.filter(command=>command.type).map(command=>command.type),['native_session_ready','native_admission_ack']);
+});
+
 test('原生会话cwd缺失或偏离选择目录时启动前拒绝',async t=>{
  const f=fixture(t,(c,send,close)=>{if(c.message){send({type:'native_session',sessionId:'native',cwd:f.cwd});send({type:'result',ok:true,text:'fixture',outcome:'completed'});close();}});
  const selected=path.join(f.cwd,'selected');fs.mkdirSync(selected);selectWorkspace(f.cwd,selected);
