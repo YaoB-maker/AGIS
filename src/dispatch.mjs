@@ -7,6 +7,8 @@ import {ADAPTERS} from './adapters/registry.mjs';
 import {executeAll} from './orchestrator.mjs';
 import {redactDiagnostics} from './diagnostics.mjs';
 import {runNativeDispatch} from './adapters/native-dispatch.mjs';
+import {getExecutionLeases} from './execution-leases.mjs';
+import {policySnapshot} from './policy.mjs';
 
 const terminal=new Set(['succeeded','failed','cancelled','execution_unknown']);
 const copy=value=>structuredClone(value);
@@ -34,8 +36,11 @@ async function executeNative({task,contract,signal,adapters,resolveIdentity}){
 export function createDispatchService({cwd,adapters=ADAPTERS,executeTask=executeNative,resolveIdentity,saveState,now=Date.now}={}){
   if(typeof cwd!=='string')throw dispatchError('invalid_context','Dispatch host directory is required');
   const store=openDispatchStore(cwd,{saveState});
+  let leases;
+  try{leases=getExecutionLeases(cwd);}catch(error){store.close();throw error;}
   let state=copy(store.state),closed=false,fault=null,scheduled=false,active=null;
   const promises=new Set();
+  const parentHandles=new Map(),implicitParents=new Set();
   const stamp=()=>new Date(now()).toISOString();
   const persist=next=>{try{store.save(next);state=next;}catch(error){fault=error;throw error;}};
   const event=(batch,type,data={})=>{
@@ -50,9 +55,10 @@ export function createDispatchService({cwd,adapters=ADAPTERS,executeTask=execute
         for(const task of batch.tasks)if(!terminal.has(task.status))task.status='execution_unknown';
         event(batch,'recovery_unknown');
       }
+      if(batch.status==='execution_unknown')leases.restoreUnknown({workId:batch.contract.controllerWorkId,workspaceRoot:batch.contract.workspaceRoot});
     }
     persist(state);
-  }catch(error){store.close();throw error;}
+  }catch(error){leases.close();store.close();throw error;}
   function gate(){
     if(closed)throw dispatchError('service_closed','Dispatch service is closed');
     if(fault)throw dispatchError('persistence_failed','State persistence failed; execution blocked');
@@ -87,13 +93,26 @@ export function createDispatchService({cwd,adapters=ADAPTERS,executeTask=execute
     if(!batch)return;
     const controller=new AbortController();
     active={id:batch.batchId,controller};
-    const work=advance(batch.batchId,controller.signal).catch(error=>{
+    const parentHandle=parentHandles.get(batch.contract.controllerWorkId);
+    const signal=AbortSignal.any([controller.signal,leases.signal(parentHandle)]);
+    const work=advance(batch.batchId,signal,parentHandle).catch(error=>{
       try{update(batch.batchId,b=>{b.status='execution_unknown';b.reason='host_error';event(b,'execution_unknown',{reason:redactDiagnostics(error.message)});});}
       catch{fault ||= error;}
-    }).finally(()=>{active=null;promises.delete(work);queue();});
+    }).finally(()=>{
+      if(terminal.has(state.batches[batch.batchId].status))completeLease(batch.batchId,parentHandle);
+      active=null;promises.delete(work);queue();
+    });
     promises.add(work);
   }
-  async function advance(id,signal){
+  function completeLease(id,handle){
+    const batch=state.batches[id],parentId=batch.contract.controllerWorkId;
+    if(!handle)return;
+    leases.completeChild(handle,id);
+    if(implicitParents.has(parentId)&&!Object.values(state.batches).some(b=>b.contract.controllerWorkId===parentId&&!terminal.has(b.status))){
+      leases.finishParent(handle);implicitParents.delete(parentId);parentHandles.delete(parentId);
+    }
+  }
+  async function advance(id,signal,parentHandle){
     update(id,b=>{b.status='running';event(b,'batch_started');});
     while(true){
       let batch=state.batches[id];
@@ -108,7 +127,18 @@ export function createDispatchService({cwd,adapters=ADAPTERS,executeTask=execute
           b.status=b.tasks.every(t=>t.status==='succeeded')?'succeeded':'failed';event(b,'batch_finished',{status:b.status});
         });return;
       }
-      const began=now(),attemptId=crypto.randomUUID();
+      const currentLedger=state.ledgers[batch.contract.controllerWorkId];
+      if(currentLedger.activeMs+currentLedger.reservedMs>batch.contract.authorization.maxActiveMs){
+        update(id,(b,next)=>{releaseUnstarted(b,next,'failed','budget_exhausted');b.status='failed';b.reason='budget_exhausted';event(b,'batch_finished',{status:'failed'});});return;
+      }
+      const attemptId=crypto.randomUUID();
+      let writer;
+      try{writer=await leases.acquireWriter(parentHandle,{workId:id+':'+task.id,signal});}
+      catch(error){
+        if(signal.aborted){update(id,(b,next)=>{releaseUnstarted(b,next,'cancelled','parent_stopped');b.status='cancelled';event(b,'batch_cancelled');});return;}
+        throw error;
+      }
+      const began=now();
       update(id,b=>{const t=b.tasks.find(t=>t.id===task.id);t.status='running';t.attemptId=attemptId;t.startedAt=stamp();event(b,'task_started',{taskId:task.id,adapterId:task.adapterId,attemptId});});
       let result,timer;
       const taskControl=new AbortController(),combined=AbortSignal.any([signal,taskControl.signal]);
@@ -137,6 +167,7 @@ export function createDispatchService({cwd,adapters=ADAPTERS,executeTask=execute
         event(b,'task_finished',{taskId:task.id,status});
         if(isUnknown){b.status='execution_unknown';b.reason='executor_exit_unconfirmed';event(b,'execution_unknown');}
       });
+      leases.settleWriter(writer,{confirmed:!isUnknown});
       if(isUnknown)return;
     }
   }
@@ -154,11 +185,27 @@ export function createDispatchService({cwd,adapters=ADAPTERS,executeTask=execute
       const ledger=state.ledgers[binding.controllerWorkId]||{callsUsed:0,activeMs:0,reservedMs:0};
       const adjusted={...context,callsUsed:Math.max(context.callsUsed,ledger.callsUsed),activeMs:Math.max(context.activeMs,ledger.activeMs),reservedMs:Math.max(context.reservedMs,ledger.reservedMs)};
       const contract=prepareDispatch(input,adjusted,{adapters});
+      for(const task of contract.tasks){
+        const prior=Object.values(state.batches).filter(b=>b.contract.controllerWorkId===binding.controllerWorkId).flatMap(b=>b.tasks).filter(t=>t.id===task.id);
+        const original=t=>digest({goal:t.goal,role:t.role,allowedPaths:t.allowedPaths,acceptance:t.acceptance,sourceTaskIds:t.sourceTaskIds});
+        if(prior.some(t=>original(t)!==original(task)))throw dispatchError('task_contract_changed','Retry must preserve the original task goal, scope and acceptance');
+        if(prior.length>=policySnapshot().limits.maxAttempts)throw dispatchError('attempts_exhausted','Task attempt budget is exhausted for this controller');
+      }
       const batchId=crypto.randomUUID(),batch={batchId,requestKey:key,inputHash,owner:binding,contract,status:'queued',verificationStatus:'not_verified',createdAt:stamp(),events:[],eventSequence:0,tasks:contract.tasks.map(task=>({...task,status:'queued',result:null,reservedMs:task.budgetMs}))};
+      let handle=leases.findParent(binding.controllerWorkId,binding.workspaceRoot);
+      if(context.parentLease&&context.parentLease!==handle)throw dispatchError('context_mismatch','Parent lease binding is not current');
+      if(!handle){
+        const prior=leases.snapshot().parents[binding.controllerWorkId];
+        if(prior&&['native_job','legacy_job'].includes(prior.kind))throw dispatchError('parent_stopped','The parent job no longer accepts dispatch');
+        handle=leases.openParent({workId:binding.controllerWorkId,workspaceRoot:binding.workspaceRoot,exclusive:true,kind:'dispatch_implicit',signal:context.parentSignal});
+        implicitParents.add(binding.controllerWorkId);
+      }
+      leases.addChild(handle,batchId);parentHandles.set(binding.controllerWorkId,handle);
       event(batch,'batch_accepted');
       const next=copy(state);next.batches[batchId]=batch;
       next.ledgers[binding.controllerWorkId]={...ledger,callsUsed:adjusted.callsUsed+contract.tasks.length,activeMs:adjusted.activeMs,reservedMs:adjusted.reservedMs+contract.tasks.reduce((sum,t)=>sum+t.budgetMs,0)};
-      persist(next);queue();return {accepted:true,...view(batch)};
+      try{persist(next);}catch(error){leases.completeChild(handle,batchId);if(implicitParents.has(binding.controllerWorkId))leases.finishParent(handle);throw error;}
+      queue();return {accepted:true,...view(batch)};
     },
     get(context,id,{after=0}={}){return view(owned(context,id),after);},
     async wait(context,id,{after=0,timeoutMs=1000}={}){
@@ -169,15 +216,23 @@ export function createDispatchService({cwd,adapters=ADAPTERS,executeTask=execute
     cancel(context,id){
       const batch=owned(context,id);if(terminal.has(batch.status))return view(batch);
       const running=active?.id===id;
-      update(id,(b,next)=>{b.status=running?'stopping':'cancelled';releaseUnstarted(b,next,'cancelled','user_stopped');event(b,'cancel_requested');});
-      if(running)active.controller.abort(new Error('user_stopped'));
+      try{update(id,(b,next)=>{b.status=running?'stopping':'cancelled';releaseUnstarted(b,next,'cancelled','user_stopped');event(b,'cancel_requested');});}
+      finally{if(running)active.controller.abort(new Error('user_stopped'));}
+      if(!running)completeLease(id,parentHandles.get(batch.contract.controllerWorkId));
       return view(state.batches[id]);
     },
     busy:()=>Boolean(active||unknown()||fault),
     async close(){
       if(closed)return;closed=true;
-      if(active)active.controller.abort(new Error('service_closed'));
-      await Promise.allSettled([...promises]);store.close();
+      let failure;
+      try{for(const batch of Object.values(state.batches))if(batch.status==='queued'){
+        update(batch.batchId,(b,next)=>{releaseUnstarted(b,next,'cancelled','service_closed');b.status='cancelled';event(b,'batch_cancelled');});
+        completeLease(batch.batchId,parentHandles.get(batch.contract.controllerWorkId));
+      }}catch(error){failure=error;}
+      finally{if(active)active.controller.abort(new Error('service_closed'));}
+      try{await Promise.allSettled([...promises]);}
+      finally{store.close();leases.close();}
+      if(failure)throw failure;
     },
   };
   return api;

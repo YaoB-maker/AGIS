@@ -76,7 +76,7 @@ test('停止只发送控制消息，等原生终态后完成取消',async t=>{
 
 test('连接丢失不自动重发、也不把文本或中间事件认作完成',async t=>{
   let count=0;const f=fixture(t,(c,send,close)=>{if(c.message){count++;send({type:'native_delta',text:'快完成了'});close();}});
-  await assert.rejects(f.agent.handle('执行',f.emit,{jobId:'lost'}),/结果未知/);assert.equal(count,1);
+  await assert.rejects(f.agent.handle('执行',f.emit,{jobId:'lost'}),e=>e.executionUnknown===true&&/结果未知/.test(e.message));assert.equal(count,1);
 });
 
 test('权限回应仅允许 Hermes 原请求提供的选项，不扩大权限',async t=>{

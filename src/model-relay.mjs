@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import {reserveRoleRelay} from './work-relay-budget.mjs';
 import { classifyFailure } from './policy.mjs';
 import {
   defaultRoutingConfig,
@@ -245,6 +246,7 @@ export async function runRoleWithRelay({
     return { result, candidate, relays, relayLedger, stoppedReason: '用户已停止，未启动模型接力' };
   }
 
+  if(!reserveRoleRelay(role))return {result,candidate,relays,relayLedger,stoppedReason:'本工作该角色的接力次数已耗尽'};
   const event = relayEvent({
     role,
     from: initialCandidate,

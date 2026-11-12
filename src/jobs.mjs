@@ -4,16 +4,20 @@ import {resolveUploads} from './uploads.mjs';
 import {prepareRetry} from './main-agent.mjs';
 import {policySnapshot,nativePolicySnapshot,classifyFailure} from './policy.mjs';
 import {createLearningQueue} from './background-learning.mjs';
+import {getExecutionLeases} from './execution-leases.mjs';
+import {workspaceState} from './chat-workspace.mjs';
+import {withWorkRelayBudget,inheritedRelayBudget} from './work-relay-budget.mjs';
 export function createJobs({cwd=process.cwd(),createAgent=createChat,budgetMs=createAgent===createChat&&mainAgentInfo().id==='hermes'?null:policySnapshot().limits.jobBudgetMs}={}){
  if(budgetMs!==null&&(!Number.isFinite(budgetMs)||budgetMs<=0||budgetMs>policySnapshot().limits.jobBudgetMs))throw new Error('budgetMs 必须为不超过整项工作预算的正数，或 null 表示无外层时限');
 
  const lockFile=path.join(cwd,'.agis','workspace.lock');fs.mkdirSync(path.dirname(lockFile),{recursive:true});const owner=crypto.randomUUID();
  try{fs.writeFileSync(lockFile,JSON.stringify({pid:process.pid,owner}),{flag:'wx'});}catch(e){if(e.code!=='EEXIST')throw e;let lock;try{lock=JSON.parse(fs.readFileSync(lockFile,'utf8'));}catch{throw new Error('项目锁损坏，请确认没有运行中的 AGIS 后处理');}let alive=true;try{process.kill(lock.pid,0);}catch(err){if(err.code==='ESRCH')alive=false;}if(alive)throw new Error('同一项目已有 AGIS 服务运行，请使用原来的窗口');fs.unlinkSync(lockFile);fs.writeFileSync(lockFile,JSON.stringify({pid:process.pid,owner}),{flag:'wx'});}
- let closeRequested=false;
- const releaseLock=()=>{try{if(JSON.parse(fs.readFileSync(lockFile,"utf8")).owner===owner)fs.unlinkSync(lockFile);}catch{}};
+  let closeRequested=false,closePromise=null,executionLeases;
+  const releaseLock=()=>{try{if(JSON.parse(fs.readFileSync(lockFile,"utf8")).owner===owner)fs.unlinkSync(lockFile);}catch{}executionLeases?.close();executionLeases=null;};
  try{
+  executionLeases=getExecutionLeases(cwd);
  const legacyFile=path.join(cwd,'.agis','conversation-legacy.json');if(!fs.existsSync(legacyFile)){let legacy=[];try{legacy=JSON.parse(fs.readFileSync(path.join(cwd,'.agis','main-history.json'),'utf8'));}catch{}writeJson(legacyFile,legacy);}
- const dir=path.join(cwd,'.agis','jobs');fs.mkdirSync(dir,{recursive:true});const records=new Map(),controllers=new Map(),promises=new Map();let active=null;let amending=null;let maintenance=false;const amendments=new Map();
+  const dir=path.join(cwd,'.agis','jobs');fs.mkdirSync(dir,{recursive:true});const records=new Map(),controllers=new Map(),promises=new Map(),parentLeases=new Map();let active=null;let amending=null;let maintenance=false;const amendments=new Map();
  const controlFile=path.join(cwd,'.agis','control.json');
  let paused=false;
  if(fs.existsSync(controlFile)){
@@ -22,12 +26,20 @@ export function createJobs({cwd=process.cwd(),createAgent=createChat,budgetMs=cr
   paused=state.paused;
  }else writeJson(controlFile,{paused});
  const save=j=>writeJson(path.join(dir,j.id+'.json'),j);
- const learning=createLearningQueue({cwd,event,onIdle:()=>{if(closeRequested&&!active&&!maintenance&&!learning.busy())releaseLock();}});
- for(const file of fs.readdirSync(dir).filter(f=>f.endsWith('.json'))){try{const j=JSON.parse(fs.readFileSync(path.join(dir,file),'utf8'));if(!['succeeded','failed','cancelled','interrupted'].includes(j.status)){j.status='interrupted';j.finishedAt=new Date().toISOString();save(j);}records.set(j.id,j);}catch{}}
+ const learning=createLearningQueue({cwd,event});
+ for(const file of fs.readdirSync(dir).filter(f=>f.endsWith('.json'))){
+  let j;try{j=JSON.parse(fs.readFileSync(path.join(dir,file),'utf8'));}
+  catch{executionLeases.restoreUnknown({workId:'corrupt:'+file,workspaceRoot:cwd,reason:'corrupt_job'});continue;}
+  if(!['succeeded','failed','cancelled','interrupted'].includes(j.status)){
+   executionLeases.restoreUnknown({workId:j.id,workspaceRoot:cwd});j.status='interrupted';j.externalExecutionStatus='unknown';j.finishedAt=new Date().toISOString();save(j);
+  }else if(j.externalExecutionStatus==='unknown'||j.reason==='native_stop_unconfirmed')executionLeases.restoreUnknown({workId:j.id,workspaceRoot:cwd});
+  records.set(j.id,j);
+ }
  for(const job of records.values())learning.recover(job);
  // 旧运行没有执行进程，不能继续显示运行中。
  const runsDir=path.join(cwd,'runs');if(fs.existsSync(runsDir))for(const id of fs.readdirSync(runsDir)){try{const file=path.join(runsDir,id,'meta.json');const m=JSON.parse(fs.readFileSync(file,'utf8'));if(!m.finishedAt){writeJson(file,{...m,status:'interrupted',finishedAt:new Date().toISOString()});}}catch{}}
  function event(j,e){
+   if(e.type==='native_session'&&typeof e.cwd==='string'&&parentLeases.has(j.id))executionLeases.bindWorkspace(parentLeases.get(j.id),e.cwd);
   if(e.type==='learning'){const {type,...state}=e;j.learning=state;}
   if(e.type==='progress')j.progress={...e,updatedAt:new Date().toISOString()};
   if(e.type==='phase'){
@@ -53,19 +65,34 @@ export function createJobs({cwd=process.cwd(),createAgent=createChat,budgetMs=cr
   if(controller.signal.aborted)return;
   j.reason=reason;
   // 停止信号不是停止完成；清理期间仍占用工作槽位与项目锁。
-  event(j,{type:'phase',phase:'stopping',needsUser:false,reason});
-  controller.abort(new Error(reason));
+  try{event(j,{type:'phase',phase:'stopping',needsUser:false,reason});}
+  finally{try{executionLeases.stopParent(parentLeases.get(j.id),reason);}
+   finally{controller.abort(new Error(reason));}}
  }
  const api={
- close(){closeRequested=true;const cleanup=learning.cancelAll('service_closed');if(!active&&!maintenance&&!learning.busy())releaseLock();return cleanup;},
+ close(){
+  if(closePromise)return closePromise;
+  closeRequested=true;const cleanup=learning.cancelAll('service_closed');
+  const ownBusy=executionLeases&&[...parentLeases.keys()].some(id=>!['completed','stopped','execution_unknown'].includes(executionLeases.snapshot().parents[id]?.status));
+  if(!active&&!maintenance&&!learning.busy()&&!ownBusy){releaseLock();return closePromise=Promise.resolve(cleanup);}
+  let failure;
+  for(const [id,parent] of parentLeases){try{executionLeases?.stopParent(parent,'service_closed');}catch(error){failure ||= error;}finally{controllers.get(id)?.abort(new Error('service_closed'));}}
+  closePromise=(async()=>{
+   await Promise.allSettled([...promises.values()]);await cleanup;
+   if(executionLeases)await Promise.all([...parentLeases.values()].map(parent=>executionLeases.waitParent(parent)));
+   while(maintenance)await new Promise(resolve=>setTimeout(resolve,10));
+   releaseLock();if(failure)throw failure;
+  })();return closePromise;
+ },
  backgroundBusy:()=>learning.busy(),
- isBusy:()=>Boolean(active||amending||maintenance||learning.busy()),
+  isBusy:()=>Boolean(active||amending||maintenance||learning.busy()||executionLeases?.busy()),
+  parentLease:id=>parentLeases.get(id),
  cancelBackground:reason=>learning.cancelAll(reason),
  async withMaintenance(work){
-  if(closeRequested||active||amending||maintenance)throw Object.assign(new Error('当前有工作、待发纠正或恢复操作，请稍后恢复经验'),{statusCode:409});
+  if(closeRequested||active||amending||maintenance||executionLeases.busy())throw Object.assign(new Error('当前有工作、待发纠正或恢复操作，请稍后恢复经验'),{statusCode:409});
   maintenance=true;
   try{await learning.cancelAll('experience_restore');return await work();}
-  finally{maintenance=false;if(closeRequested&&!active&&!learning.busy())releaseLock();}
+  finally{maintenance=false;}
  },
  control(){return {paused};},
  setPaused(value){
@@ -93,8 +120,10 @@ export function createJobs({cwd=process.cwd(),createAgent=createChat,budgetMs=cr
   const j={id:crypto.randomUUID(),requestId,message,displayMessage,retryRunId,sourceJobId,attachments:inputs,status:'running',phase:'planning',needsUser:false,reason:null,
    policy:budgetMs===null?nativePolicySnapshot():policySnapshot(),startedAt:new Date(started).toISOString(),deadline:budgetMs===null?null:new Date(started+budgetMs).toISOString(),events:[]};
   const controller=new AbortController();
+  const parentLease=executionLeases.openParent({workId:j.id,workspaceRoot:budgetMs===null?(workspaceState(cwd).selectedPath||cwd):cwd,exclusive:true,kind:budgetMs===null?'native_job':'legacy_job',signal:controller.signal});
+  parentLeases.set(j.id,parentLease);
   // 先落盘再派发，创建失败不占用内存中的工作槽位。
-  event(j,{type:'phase',phase:'planning',needsUser:false,reason:null});
+  try{event(j,{type:'phase',phase:'planning',needsUser:false,reason:null});}catch(error){executionLeases.finishParent(parentLease);throw error;}
   records.set(j.id,j);active=j.id;controllers.set(j.id,controller);
   const abort=reason=>requestAbort(j,controller,reason);
   const expired=()=>j.deadline!==null&&Date.now()>=Date.parse(j.deadline);
@@ -104,11 +133,14 @@ export function createJobs({cwd=process.cwd(),createAgent=createChat,budgetMs=cr
    if(expired()){abort('budget_exceeded');return;}
    event(j,e);
   };
+  let writerLease;
   const execution=Promise.resolve().then(async()=>{
    await cleanup;
    controller.signal.throwIfAborted();
+   if(budgetMs!==null)writerLease=await executionLeases.acquireWriter(parentLease,{workId:'job:'+j.id,signal:controller.signal});
    const agent=createAgent({cwd});
-   return agent.handle(j.message,emit,{signal:controller.signal,jobId:j.id,requestId:j.requestId,retryRunId,sourceJobId,policy:j.policy,deadline:j.deadline,attachments:j.attachments});
+   j.relayLedger ||= retryRunId?inheritedRelayBudget(cwd,retryRunId):sourceJobId?structuredClone(records.get(sourceJobId).relayLedger||{}):{};
+   return withWorkRelayBudget({ledger:j.relayLedger,persist:()=>save(j)},()=>agent.handle(j.message,emit,{signal:controller.signal,jobId:j.id,parentLease,requestId:j.requestId,retryRunId,sourceJobId,policy:j.policy,deadline:j.deadline,attachments:j.attachments}));
   });
   // 适配器收到 signal 后负责终止进程树；必须等待实际清理结束，才能允许新工作。
   const done=(async()=>{
@@ -120,8 +152,8 @@ export function createJobs({cwd=process.cwd(),createAgent=createChat,budgetMs=cr
     j.status=j.error?'failed':'succeeded';
    }catch(error){
     if(expired())abort('budget_exceeded');
-    if(error?.stopUnconfirmed===true){
-     j.status='interrupted';j.reason='native_stop_unconfirmed';event(j,{type:'error',text:'无法确认 Hermes 回合停止，请到 Hermes 中核查。'});
+    if(error?.stopUnconfirmed===true||error?.executionUnknown===true){
+     j.status='interrupted';j.reason='native_stop_unconfirmed';j.externalExecutionStatus='unknown';event(j,{type:'error',text:'无法确认 Hermes 回合停止，请到 Hermes 中核查。'});
     }else if(controller.signal.aborted){
      j.status=j.reason==='budget_exceeded'?'failed':'cancelled';
      if(j.reason==='budget_exceeded')event(j,{type:'error',text:'整项工作超时，已停止执行',reason:j.reason});
@@ -130,6 +162,9 @@ export function createJobs({cwd=process.cwd(),createAgent=createChat,budgetMs=cr
     }
    }finally{
     clearTimeout(timer);
+    if(writerLease)executionLeases.settleWriter(writerLease,{confirmed:j.externalExecutionStatus!=='unknown'});
+    if(j.externalExecutionStatus==='unknown')executionLeases.markUnknown(parentLease,'native_stop_unconfirmed');
+    executionLeases.finishParent(parentLease);
     if(j.status==='failed'&&!controller.signal.aborted)j.reason=j.failure?.category||'unknown';
     const needsUser=j.reason==='native_stop_unconfirmed'||(j.status==='failed'&&['balance','auth'].includes(j.reason));
     event(j,{type:'phase',phase:j.status,needsUser,reason:j.reason});
@@ -140,7 +175,7 @@ export function createJobs({cwd=process.cwd(),createAgent=createChat,budgetMs=cr
      if(closeRequested)event(j,{type:'learning',status:'cancelled',saved:false,reason:'service_closed'});
      else learning.start(j,followup.learning);
     }
-    if(closeRequested&&!maintenance&&!learning.busy())releaseLock();
+
    }
   })();
   promises.set(j.id,done);return j;
@@ -162,10 +197,10 @@ export function createJobs({cwd=process.cwd(),createAgent=createChat,budgetMs=cr
   const promise=(async()=>{try{await api.stop(id,{amendment:true});if(request.cancelled)throw new Error('纠正请求已取消');const job=api.submit({message:context,requestId,sourceJobId:id,attachments:(source.attachments||[]).map(a=>a.id)},{displayMessage:message});request.status='submitted';request.jobId=job.id;writeJson(file,request);return job;}finally{amending=null;amendments.delete(requestId);}})();
   amendments.set(requestId,{id,message,promise});return promise;
  },
- async stop(id,{amendment=false}={}){if(!amendment){const pendingDir=path.join(cwd,'.agis','amendments');if(fs.existsSync(pendingDir))for(const entry of fs.readdirSync(pendingDir).filter(n=>/^[a-f0-9]{64}\.json$/.test(n))){const file=path.join(pendingDir,entry);let pending;try{pending=JSON.parse(fs.readFileSync(file,'utf8'));}catch{continue;}if(pending.sourceJobId===id&&pending.status==='pending')writeJson(file,{...pending,cancelled:true});}}if(!amendment&&amending?.sourceJobId===id){amending.cancelled=true;writeJson(path.join(cwd,'.agis','amendments',crypto.createHash('sha256').update(amending.requestId).digest('hex')+'.json'),amending);}const c=controllers.get(id);if(c){
+ async stop(id,{amendment=false}={}){if(!amendment){const pendingDir=path.join(cwd,'.agis','amendments');if(fs.existsSync(pendingDir))for(const entry of fs.readdirSync(pendingDir).filter(n=>/^[a-f0-9]{64}\.json$/.test(n))){const file=path.join(pendingDir,entry);let pending;try{pending=JSON.parse(fs.readFileSync(file,'utf8'));}catch{continue;}if(pending.sourceJobId===id&&pending.status==='pending')writeJson(file,{...pending,cancelled:true});}}if(!amendment&&amending?.sourceJobId===id){amending.cancelled=true;writeJson(path.join(cwd,'.agis','amendments',crypto.createHash('sha256').update(amending.requestId).digest('hex')+'.json'),amending);}const parent=parentLeases.get(id);const c=controllers.get(id);try{if(parent&&executionLeases)executionLeases.stopParent(parent,'user_cancelled');}finally{if(c&&!c.signal.aborted)requestAbort(records.get(id),c,'user_cancelled');}if(c){
   if(!c.signal.aborted){const j=records.get(id);requestAbort(j,c,Date.now()>=Date.parse(j.deadline)?'budget_exceeded':'user_cancelled');}
   await promises.get(id);
- }await learning.cancel(id,'user_cancelled');return records.get(id);},
+ }await learning.cancel(id,'user_cancelled');if(parent&&executionLeases){const settled=await executionLeases.waitParent(parent);if(settled.status==='execution_unknown'){const j=records.get(id);j.externalExecutionStatus='unknown';j.reason=j.reason==='native_stop_unconfirmed'?j.reason:'child_execution_unknown';event(j,{type:'phase',phase:'interrupted',needsUser:true,reason:j.reason});}}return records.get(id);},
  };return api;
  }catch(error){releaseLock();throw error;}
 }

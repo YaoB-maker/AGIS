@@ -54,6 +54,14 @@ const spec = {
   allowedPaths: ['out.txt'],
 };
 
+test('zero verifier relay budget never starts a second verifier',async t=>{
+  const f=fixture(t),writer=f.add('zero-writer',successWriter(f.cwd));let second=0;
+  const first=f.add('zero-first',async()=>({ok:false,error:'HTTP 402 Insufficient Balance'}));
+  const next=f.add('zero-next',async()=>{second++;return {ok:true,text:'{"verdict":"pass","reason":"fixture"}'};});
+  const result=await runPipeline({goal:'Verify no relay with zero budget',cwd:f.cwd,concurrency:1,taskPlan:[{...spec,adapterId:writer}],verifierAdapter:first,routingConfig:{...defaultRoutingConfig(),allowUnverifiedIdentity:true,maxHopsPerRole:0},modelInventory:async()=>({candidates:[candidate(first),candidate(next)]})});
+  assert.equal(second,0);assert.equal(result.verdicts.get('t1').relayUsed,false);
+});
+
 function successWriter(cwd, id) {
   return async () => {
     fs.writeFileSync(path.join(cwd, 'out.txt'), 'ok\n');

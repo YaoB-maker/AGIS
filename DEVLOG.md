@@ -81,3 +81,11 @@
 - 新Claude路径不加bypassPermissions；Codex模型/provider配置不改；主机UUID与真实CLI session/pid区分。普通parent退出不证明整树退出。
 - 独立审查resolver取消缺陷先RED再修复；另修不可变任务快照及退出证据语义。
 - 定向50通过，完整579/579，55.6秒；无真实模型/配置修改。按阶段规则推送后继续T-107。
+
+## 2026-11-12 — T-107 父子租约与累计预算
+
+- 按用户持续交付授权推进；共享协调父与串行writer，贯通原生jobs、dispatch及旧projects，未知执行保持门禁。
+- 停止写盘失败仍发送取消；父提前结束后关闭仍等待子实际清理；超时清理按实际耗时收费并阻止预算不足的排队调用。
+- 接力按工作角色持久0/1累计、继续链继承；任务同ID跨批保留原契约与最多2次尝试。
+- 独立审查发现及项目接入故障均补RED→GREEN；完整npm test 614通过，0失败/取消/跳过，62.3秒。
+- 证据：docs/reviews/2026-11-12-parent-child-dispatch-validation.md。无真实模型、Hermes配置修改或OS重启；下一T-108。

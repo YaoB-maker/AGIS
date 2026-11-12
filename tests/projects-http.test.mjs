@@ -20,12 +20,12 @@ async function fixture(t){
  const create=async name=>{const root=source(name),p=await req('/api/projects','POST',{root,name,requestId:'p-'+name});assert.equal(p.status,201);const pid=p.body.project.id,route='/api/projects/'+pid+'/goals';const created=await req(route,'POST',{goal:'完成一个独立可运行的本机网页程序',acceptance:['HTTP返回最终结果'],allowedPaths:['app.mjs'],budget:{maxCalls:10,maxActiveMs:10000},requestId:'g-'+name});assert.equal(created.status,201);return {root,pid,gid:created.body.goal.id,route:route+'/'+created.body.goal.id};};
  return {req,create,get peak(){return peak;},get calls(){return calls;}};
 }
-test('HTTP 两个Git项目两阶段并行、原目录不改，预览可运行，确认后增量采用且幂等',async t=>{
+test('HTTP 两个Git项目两阶段串行、原目录不改，预览可运行，确认后增量采用且幂等',async t=>{
  const f=await fixture(t),pairs=[await f.create('a'),await f.create('b')];
  for(const p of pairs){const g=(await f.req(p.route)).body.goal;assert.equal((await f.req(p.route+'/start','POST',{requestId:'bad'})).status,409);const response=await f.req(p.route+'/plan','POST',{revision:g.revision,requestId:'plan'});assert.equal(response.body.goal.status,'planned');const planned=(await f.req(p.route)).body.goal;assert.equal(planned.status,'planned');const approved=await f.req(p.route+'/approve','POST',{revision:planned.revision,requestId:'approve'});assert.equal(approved.body.goal.status,'approved');}
  await Promise.all(pairs.map(p=>f.req(p.route+'/start','POST',{requestId:'start'})));
  await until(async()=>{const states=await Promise.all(pairs.map(p=>f.req(p.route)));return states.every(s=>s.body.goal.status==='delivered');});
- assert.equal(f.peak,2);assert.equal(f.calls,4);
+ assert.equal(f.peak,1);assert.equal(f.calls,4);
  const urls=[];
  for(const p of pairs){assert.equal(fs.existsSync(path.join(p.root,'app.mjs')),false);const g=(await f.req(p.route)).body.goal;
   const preview=await f.req(p.route+'/preview','POST',{revision:g.revision,requestId:'preview'});assert.equal(preview.status,200,JSON.stringify(preview.body));urls.push(preview.body.preview.url);assert.equal(await(await fetch(preview.body.preview.url)).text(),'final result');

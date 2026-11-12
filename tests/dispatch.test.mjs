@@ -96,6 +96,16 @@ test('separate submissions share controller call reservations',async t=>{
   const r=s.submit(f.input,ctx);await done(s,ctx,r.batchId);
   assert.throws(()=>s.submit({...f.input,requestId:'req-2'},ctx),e=>e.code==='budget_exhausted');
 });
+
+test('explicit retries preserve task scope and acceptance and cannot reset attempts with a new batch',async t=>{
+  const f=fixture(t),s=f.open();
+  await done(s,f.context,s.submit(f.input,f.context).batchId);
+  assert.throws(()=>s.submit({...f.input,requestId:'changed',tasks:[{...f.task,acceptance:['reduced check']}]},f.context),e=>e.code==='task_contract_changed');
+  const second=s.submit({...f.input,requestId:'second'},f.context);await done(s,f.context,second.batchId);
+  await s.close();const next=f.open();
+  assert.throws(()=>next.submit({...f.input,requestId:'third'},f.context),e=>e.code==='attempts_exhausted');
+  assert.equal(f.calls(),2);
+});
 test('returned data are snapshots, and diagnostics do not persist synthetic credentials',async t=>{
   const f=fixture(t),s=f.open({executeTask:async()=>({status:'failed',summary:'Authorization: Bearer synthetic-credential-value',failure:{blockedAt:'api_key=synthetic-credential-value'}})});
   const r=s.submit(f.input,f.context);const result=await done(s,f.context,r.batchId);
@@ -139,6 +149,23 @@ test('actual elapsed time is charged even when cleanup exceeds the requested tas
   const input={...f.input,tasks:[{...f.task,budgetMs:100}]};
   await done(s,ctx,s.submit(input,ctx).batchId);
   assert.throws(()=>s.submit({...input,requestId:'req-2'},ctx),e=>e.code==='budget_exhausted');
+});
+
+test('cleanup overrun cancels already accepted later tasks rather than exceeding total budget',async t=>{
+  const f=fixture(t);let clock=0,calls=0;
+  const s=f.open({now:()=>clock,executeTask:async()=>{calls++;clock+=180;return {status:'ok',summary:'fixture'};}});
+  const ctx={...f.context,authorization:{...f.context.authorization,maxTaskMs:100,maxActiveMs:200}};
+  const r=s.submit({...f.input,tasks:[{...f.task,budgetMs:100},{...f.task,id:'t2',budgetMs:100,allowedPaths:['src/other.mjs']}]},ctx);
+  const result=await done(s,ctx,r.batchId);
+  assert.equal(calls,1);assert.equal(result.tasks[1].reason,'budget_exhausted');
+});
+
+test('cancel reaches a running worker even when its durable cancel record cannot be written',async t=>{
+  const f=fixture(t),started=deferred();let fail=false,stopped=false;
+  const s=f.open({saveState:(file,value)=>{if(fail)throw Error('disk full');fs.writeFileSync(file,JSON.stringify(value));},executeTask:async({signal})=>{started.resolve();await new Promise(r=>signal.addEventListener('abort',r,{once:true}));stopped=true;return {status:'cancelled'};}});
+  const r=s.submit(f.input,f.context);await started.promise;fail=true;
+  try{assert.throws(()=>s.cancel(f.context,r.batchId),/disk full/);await new Promise(r=>setImmediate(r));assert.equal(stopped,true);}
+  finally{fail=false;await s.close();}
 });
 test('stale lock recovery cannot unlink a new owner acquired by a competing opener',t=>{
   const f=fixture(t),home=path.join(f.cwd,'.agis','dispatch'),lock=path.join(home,'service.lock');

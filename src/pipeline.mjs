@@ -17,6 +17,7 @@ import { createRun, writeJson, writeRaw } from "./store.mjs";
 import { prepareTaskPlan } from "./task-plan.mjs";
 import { ADAPTERS } from "./adapters/registry.mjs";
 import { loadRoutingConfig, relayDecision, selectModelCandidate } from "./model-routing.mjs";
+import {reserveRoleRelay,inheritedRelayBudget} from './work-relay-budget.mjs';
 import { collectModelInventory } from "./model-inventory.mjs";
 import {snapshot as takeFilesSnapshot,checkBoundary} from './guard.mjs';
 
@@ -102,7 +103,7 @@ export async function runPipeline({ goal, cwd, adapter = 'auto', concurrency = 2
   const runCtx = createRun({ goal, adapter: adapterId, concurrency, cwd });
   writeJson(path.join(runCtx.dir,'mandate.json'),{policy,sourceRunId:sourceRunId||null,attachments,attachmentSnapshot,cwd,goal,tasks:suppliedTasks});
   const routingDir = path.join(runCtx.dir, 'routing');
-  const relayEvidence = [];
+  const relayEvidence = sourceRunId?Object.keys(inheritedRelayBudget(cwd,sourceRunId).roleRelays).map(role=>({decision:'selected',role,inheritedFrom:sourceRunId,status:'previously_consumed'})):[];
   const initialRouting = {
     version: 1,
     config: frozenRouting,
@@ -200,7 +201,7 @@ export async function runPipeline({ goal, cwd, adapter = 'auto', concurrency = 2
         text: result.evidence?.notes,
       }, {
         role: 'execute',
-        relays: [],
+        relays: relayEvidence.filter(e=>e.decision==='selected'),
         maxHopsPerRole: frozenRouting.maxHopsPerRole,
       });
       if (decision.category !== 'balance') continue;
@@ -296,6 +297,7 @@ export async function runPipeline({ goal, cwd, adapter = 'auto', concurrency = 2
         });
         continue;
       }
+      if(!reserveRoleRelay('execute')){recordRelayDecision({decision:'stopped',role:'execute',reason:'本工作执行接力次数已耗尽'});continue;}
       const relay = makeRelayTask({ task, result, candidate: selection.candidate, role: 'execute' });
       relayTasks.push(relay);
       usedAdapters.add(relay.adapterId);
@@ -480,6 +482,8 @@ export async function runPipeline({ goal, cwd, adapter = 'auto', concurrency = 2
       }
     }
     if (first.category !== 'balance') return { ...first, relayUsed: false };
+    const permitted=relayDecision(first,{role:'verify',relays:relayEvidence.filter(e=>e.decision==='selected'),maxHopsPerRole:frozenRouting.maxHopsPerRole});
+    if(!permitted.relay)return {...first,relayUsed:false,incomplete:true,reason:first.reason+'；'+permitted.reason};
     try {
       snapshot ||= await loadInventory();
     } catch (error) {
@@ -522,6 +526,7 @@ export async function runPipeline({ goal, cwd, adapter = 'auto', concurrency = 2
         relayUsed: false,
       };
     }
+    if(!reserveRoleRelay('verify'))return {...first,relayUsed:false,incomplete:true,reason:'本工作验收接力次数已耗尽'};
     const relayDecisionEntry = recordRelayDecision({
       decision: 'selected',
       status: 'started',

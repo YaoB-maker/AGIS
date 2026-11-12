@@ -8,6 +8,18 @@ import { runQoder } from '../src/adapters/qoder.mjs';
 import { runDsh } from '../src/adapters/dsh.mjs';
 import { runMagpie } from '../src/adapters/magpie.mjs';
 import { runMock } from '../src/adapters/mock.mjs';
+import {withAgentBudget} from '../src/agent-budget.mjs';
+
+test('host process records carry the same confirmed tree shutdown as the managed receipt',async()=>{
+  const records=[];
+  const result=await withAgentBudget({invoke:(_meta,work)=>work(),onProcess:info=>records.push(info)},()=>runManaged(process.execPath,['-e','setInterval(()=>{},1000)'],{timeoutMs:200}));
+  assert.equal(result.raw.treeExitConfirmed,true);
+  assert.equal(records.find(r=>r.closed)?.treeExitConfirmed,true);
+  records.length=0;
+  const normal=await withAgentBudget({invoke:(_meta,work)=>work(),onProcess:info=>records.push(info)},()=>runManaged(process.execPath,['-e','process.exit(0)']));
+  assert.equal(normal.raw.treeExitConfirmed,false);
+  assert.equal(records.find(r=>r.closed)?.treeExitConfirmed,false);
+});
 
 test('managed spawn keeps ChildProcess streams and waits for actual tree shutdown',async()=>{
   const c=new AbortController();

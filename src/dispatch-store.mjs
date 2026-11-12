@@ -3,8 +3,9 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {readRecord,saveRecord,unlinked} from './project-store.mjs';
 
-export function openDispatchStore(cwd,{saveState=saveRecord}={}){
-  const home=unlinked(path.join(cwd,'.agis','dispatch'));
+export function openDispatchStore(cwd,{saveState=saveRecord,namespace='dispatch',initialState={schemaVersion:1,batches:{},ledgers:{}},validateState}={}){
+  if(!/^[a-z][a-z-]{0,50}$/.test(namespace))throw new Error('Invalid host store namespace');
+  const home=unlinked(path.join(cwd,'.agis',namespace));
   fs.mkdirSync(home,{recursive:true});
   const file=path.join(home,'state.json'),lock=path.join(home,'service.lock'),owner=crypto.randomUUID();
   const acquire=()=>fs.writeFileSync(lock,JSON.stringify({owner,pid:process.pid}),{flag:'wx',mode:0o600});
@@ -27,8 +28,9 @@ export function openDispatchStore(cwd,{saveState=saveRecord}={}){
   }
   const release=()=>{if(readRecord(lock,null)?.owner===owner)fs.unlinkSync(lock);};
   try{
-    const state=readRecord(file,{schemaVersion:1,batches:{},ledgers:{}});
-    if(state?.schemaVersion!==1||!state.batches||Array.isArray(state.batches)||!state.ledgers||Array.isArray(state.ledgers))throw new Error('Dispatch state is corrupt; original preserved');
+    const state=readRecord(file,structuredClone(initialState));
+    const valid=validateState?validateState(state):state?.schemaVersion===1&&state.batches&&!Array.isArray(state.batches)&&state.ledgers&&!Array.isArray(state.ledgers);
+    if(!valid)throw new Error('Host state is corrupt; original preserved');
     return {state,save:value=>saveState(file,value),close:release};
   }catch(error){release();throw error;}
 }

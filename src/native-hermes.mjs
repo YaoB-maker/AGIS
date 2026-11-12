@@ -103,9 +103,10 @@ export function createNativeHermesAgent({cwd=process.cwd(),spawnProcess=spawn,in
       child.once('close',code=>{
         clearTimeout(stopTimer);signal?.removeEventListener('abort',stop);controls.delete(jobId);
         for(const p of pending.values()){clearTimeout(p.timer);p.no(new Error('Hermes 回合连接已结束'));}
-        if(failure){reject(failure);return;}
-        if(!result||code!==0){reject(new Error('Hermes 连接中断，结果未知，请在 Hermes 核查；不自动重发。'+redactDiagnostics(stderr)));return;}
-        if(signal?.aborted){if(result.outcome!=='interrupted'&&result.outcome!=='completed'){reject(new Error('Hermes 未确认停止'));return;}reject(signal.reason || new Error('已停止'));return;}
+        const terminal=result&&['interrupted','completed','failed','cancelled'].includes(result.outcome);
+        if(failure){if(!terminal)failure.executionUnknown=true;reject(failure);return;}
+        if(!terminal||code!==0){reject(Object.assign(new Error('Hermes 连接中断，结果未知，请在 Hermes 核查；不自动重发。'+redactDiagnostics(stderr)),{executionUnknown:true}));return;}
+        if(signal?.aborted){reject(signal.reason || new Error('已停止'));return;}
         if(!result.ok){reject(new Error(redactDiagnostics(result.error || 'Hermes 回合未完成')));return;}
         emit({type:'reply',text:redactDiagnostics(result.text)});resolve();
       });

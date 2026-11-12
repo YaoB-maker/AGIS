@@ -65,14 +65,14 @@
   结果: PASS
   证据: docs/reviews/2026-11-12-native-dispatch-validation.md
 
-- [/] T-107 贯通父子调度、停止与累计预算
+- [x] T-107 贯通父子调度、停止与累计预算
   类型: 开发
   依赖: T-104, T-106
   文件: src/jobs.mjs, src/execution-leases.mjs, src/dispatch.mjs, src/agent-budget.mjs, src/model-relay.mjs, src/model-routing.mjs, src/pipeline.mjs, tests/
   验收: HC-05/06/07/08；父等子无死锁，写串行，接力0/1跨批累计，R-06关闭
   验证: 父停止传播、cancel未知、跨入口写、越预算、无隐式重规划/改派测试
-  结果: 未执行
-  证据: 待生成
+  结果: PASS
+  证据: docs/reviews/2026-11-12-parent-child-dispatch-validation.md
 
 - [ ] T-108 接入原生Hermes可调用AGIS工具
   类型: 开发

@@ -280,7 +280,7 @@ test('native spawn and close record process evidence once and do not count taskk
   assert.equal(result.timedOut, true); assert.equal(count, 1); assert.equal(seen.length, 2);
   assert.ok(Number.isInteger(seen[0].pid) && seen[0].pid > 0);
   assert.equal(new Date(seen[0].startedAt).toISOString(), seen[0].startedAt);
-  assert.deepEqual(seen[1], { pid: seen[0].pid, closed: true });
+  assert.deepEqual(seen[1], { pid: seen[0].pid, closed: true, treeExitConfirmed:result.raw.treeExitConfirmed, stopRequested:result.cancelled||result.timedOut });
 });
 
 test('failed spawn does not report a successful process identity', async () => {
@@ -295,14 +295,14 @@ test('Hermes spawn evidence belongs to its outer context without a second count'
   fakeProcesses(t, p => { p.child.pid = 31987; p.child.emit('spawn'); p.finish(0, hermesResult()); });
   const result = await withAgentBudget({ invoke: (m, work) => { count++; return work(m); }, onProcess: info => seen.push(info) }, () => runHermesMain(hermesOptions(cwd)));
   assert.equal(result.ok, true); assert.equal(count, 1); assert.equal(seen.length, 2);
-  assert.equal(seen[0].pid, 31987); assert.ok(seen[0].startedAt); assert.deepEqual(seen[1], { pid: 31987, closed: true });
+  assert.equal(seen[0].pid, 31987); assert.ok(seen[0].startedAt); assert.deepEqual(seen[1], { pid: 31987, closed: true, treeExitConfirmed:false, stopRequested:false });
 });
 
 test('process evidence stays with concurrent owners through async invocation nesting', async () => {
   const owners = [[], []];
   await Promise.all(owners.map(seen => withAgentBudget({ invoke: (m, work) => work(m), onProcess: info => seen.push(info) }, () =>
     invokeAgent(meta, async () => { await tick(); return runManaged(process.execPath, ['-e', 'console.log("local")']); }))));
-  for (const seen of owners) { assert.equal(seen.length, 2); assert.deepEqual(seen[1], { pid: seen[0].pid, closed: true }); }
+  for (const seen of owners) { assert.equal(seen.length, 2); assert.deepEqual(seen[1], { pid: seen[0].pid, closed: true, treeExitConfirmed:false, stopRequested:false }); }
   assert.notEqual(owners[0][0].pid, owners[1][0].pid);
 });
 

@@ -60,7 +60,8 @@ export function spawnManaged(command, args, options) {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
       await stopping;
-      if (agentPid) observeProcess({ pid: agentPid, closed: true });
+      state.treeExitConfirmed=Boolean(agentPid)&&(state.cancelled||state.timedOut)&&!state.stopError;
+      if (agentPid) observeProcess({ pid: agentPid, closed: true, treeExitConfirmed:state.treeExitConfirmed, stopRequested:state.cancelled||state.timedOut });
       if (processRecordError) { reject(processRecordError); return; }
       resolve({ ...state, code, signal: exitSignal });
     });
@@ -112,7 +113,7 @@ async function runProcess(command, args, { input, signal, timeoutMs, ...options 
   const error = [end.cancelled ? '已取消' : end.timedOut ? `超时（${timeoutMs}ms）` : '', end.stopError,
     end.error, inputError, end.code !== 0 ? `退出码 ${end.code}：${safeStderr.trim().slice(0, 500)}` : ''].filter(Boolean).join('；') || null;
   return { ok: !error, text: stdout.trim(), raw: { exitCode: end.code, exitSignal: end.signal, stderr: safeStderr,
-      pid:child.pid||null,processExited:Boolean(child.pid),treeExitConfirmed:Boolean(child.pid)&&(end.cancelled||end.timedOut)&&!end.stopError },
+      pid:child.pid||null,processExited:Boolean(child.pid),treeExitConfirmed:end.treeExitConfirmed===true },
     cancelled: end.cancelled, timedOut: end.timedOut, interrupted: Boolean(end.stopError),
     durationMs: Date.now() - started, error: error ? redactDiagnostics(error) : null };
 }

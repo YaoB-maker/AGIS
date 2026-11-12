@@ -146,7 +146,7 @@ export function startServer({ port = 5180, host = "127.0.0.1", cwd = process.cwd
       if(url.pathname==='/api/chat-workspace'||url.pathname==='/api/chat-workspace/pick'){
         if(req.method==='GET'&&url.pathname==='/api/chat-workspace')return json(200,workspaceState(cwd));
         if(req.method!=='POST')return json(405,{error:'仅支持 GET 或 POST'});
-        const busy=()=>jobs.active()||jobs.backgroundBusy?.()||projects?.projectBusy('default');
+        const busy=()=>jobs.isBusy()||projects?.projectBusy('default');
         if(busy())return json(409,{error:'请先等待当前任务结束或停止后，再切换工作区'});
         try{
           let selected;
@@ -217,7 +217,7 @@ export function startServer({ port = 5180, host = "127.0.0.1", cwd = process.cwd
 
   return new Promise((resolve, reject) => {
     server.on("error", reject);
-    server.on("close",()=>{try{discovery?.close();jobs?.close();projects?.close().catch(()=>{});}catch{}});
+    server.on("close",()=>{try{discovery?.close();jobs?.close().catch(()=>{});projects?.close().catch(()=>{});}catch{}});
     server.listen(port, host, () => {try{
       const budgetedAgent=options=>{const agent=createAgent(options);return {...agent,handle:(...args)=>{if(projectsError)throw new Error('项目状态无法核验，写任务已暂停');return projects?withAgentBudget({invoke:projects.invokeLegacy},()=>agent.handle(...args)):agent.handle(...args);}};};
       jobs=createJobManager({cwd,createAgent:budgetedAgent,...(nativeHermes?{budgetMs:null}:{})});
