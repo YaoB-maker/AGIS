@@ -112,3 +112,13 @@
 - 实现审查发现初始化RPC超时曾错误传给`spawnManaged`进程生命周期，可能导致握手成功后长任务仍被终止；已拆分手握超时与进程生命周期，并补长任务回归。
 - 验证：Codex app-server协议12/12、进程取消联合12/12；完整`npm test`582/582，0失败/取消/跳过，约57.5秒。测试运行于允许本地子进程的环境；未调用真实Codex模型、未创建真实原生thread、未修改原生配置。
 - T-206已在TODO勾选；下一实施入口为T-207 Claude结构化CLI与明确能力降级。本轮不合并默认分支。
+
+## 2026-11-13 — T-207 Claude结构化CLI驱动完成
+
+- 新增Claude一次性CLI驱动和本地fake CLI，先以缺失驱动形成RED，再覆盖stream事件、最终result、原生session ID、续聊、工具事件、usage、权限拒绝、取消与能力降级。
+- CLI固定使用公开`-p --output-format stream-json --verbose --include-partial-messages`；续聊只传`--resume`。连接描述不能覆盖permission、model、settings、tools、MCP或system prompt。
+- `result`只决定候选结果，最终终态必须结合真实进程退出。退出0的失败result为failed，成功result不能掩盖非零退出，缺result和异常退出分别unknown/interrupted。
+- 纯CLI没有已验证的逐次审批回应和运行中查询，`respond`明确`capability_missing`，运行中`reconcile`保留unknown；不把权限拒绝、停止请求或自然语言完成当成成功。
+- 旧Claude适配器移除默认`bypassPermissions`，显式permissionMode及已有`AGIS_PERMISSION_MODE`仍兼容。
+- 验证：Claude专项12/12、Claude/Codex/进程取消联合36/36；完整`npm test`594/594，0失败/取消/跳过，约72秒。仅本地fake CLI，不含真实Claude账户、模型或权限交互。
+- T-207已在TODO勾选；下一实施入口为T-208动态Agent目录、资格和冻结快照。

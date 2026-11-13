@@ -82,8 +82,8 @@ test('初始化RPC超时只约束握手并稳定分类',{timeout:15000},async t=
 });
 
 test('握手成功后原RPC时限不会终止仍在运行的app-server',{timeout:15000},async t=>{
-  const {driver,handle}=await open(t,{},{},{timeoutMs:100});
-  await sleep(300);
+  const {driver,handle}=await open(t,{},{},{timeoutMs:1000});
+  await sleep(1200);
   assert.equal(handle.status,'handshake_ok');
   assert.equal(handle.processExit,null);
   const run=await driver.start(handle,{taskId:'t1',attemptId:'a1',requestId:'r1',

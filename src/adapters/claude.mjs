@@ -29,13 +29,21 @@ export function resolveClaudeBin() {
   return "claude";
 }
 
+/** 显式参数或既有环境变量才覆盖权限；都没有时继承 Claude 自己的配置。 */
+export function buildClaudeArgs({ permissionMode } = {}) {
+  const args = ["-p", "--output-format", "json"];
+  const selected = permissionMode === undefined ? process.env.AGIS_PERMISSION_MODE : permissionMode;
+  if (selected !== undefined) args.push("--permission-mode", selected);
+  return args;
+}
+
 /**
  * 跑一次 claude。
  * @returns {Promise<{ok:boolean,text:string,raw:object|null,durationMs:number,error:string|null}>}
  */
 export async function runClaude({ prompt, cwd = process.cwd(), timeoutMs = 180_000, signal,
-  permissionMode = process.env.AGIS_PERMISSION_MODE || "bypassPermissions", bin = resolveClaudeBin() }) {
-  const res = await runManaged(bin, ["-p", "--output-format", "json", "--permission-mode", permissionMode], {
+  permissionMode, bin = resolveClaudeBin() }) {
+  const res = await runManaged(bin, buildClaudeArgs({ permissionMode }), {
     cwd, timeoutMs, signal, input: prompt, windowsHide: true,
     env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" }, stdio: ["pipe", "pipe", "pipe"],
   });

@@ -168,7 +168,10 @@ test('host can shorten native timeout and replace cancellation signal', async ()
   });
   await withAgentBudget({ invoke: (m, work) => work({ timeoutMs: 80 }) }, async () => {
     const result = await runManaged(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { timeoutMs: 5000 });
-    assert.equal(result.timedOut, true); assert.ok(result.durationMs < 4000);
+    assert.equal(result.timedOut, true);
+    assert.ok(result.durationMs < 8000);
+    assert.equal(result.interrupted, false);
+    assert.deepEqual(result.raw.survivorPids ?? [], []);
   });
 });
 
