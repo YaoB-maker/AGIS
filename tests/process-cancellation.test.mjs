@@ -20,6 +20,17 @@ test('managed spawn keeps ChildProcess streams and waits for actual tree shutdow
   assert.equal(closed,true);assert.equal(end.cancelled,true);assert.equal(end.stopError,null);
   assert.throws(()=>process.kill(pid,0),e=>e.code==='ESRCH');
 });
+test('Windows detached descendant is included in the captured tree and cannot escape cancellation',{skip:process.platform!=='win32'},async()=>{
+  const c=new AbortController();
+  const script=`const {spawn}=require('node:child_process');const sub=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',windowsHide:true,detached:true});sub.unref();console.log(sub.pid);setInterval(()=>{},1000);`;
+  const child=spawnManaged(process.execPath,['-e',script],{signal:c.signal,stdio:['pipe','pipe','pipe']});
+  const [chunk]=await once(child.stdout,'data');
+  const pid=Number(String(chunk).trim());
+  c.abort();
+  const end=await child.managedClose;
+  assert.equal(end.processReleased,true);
+  assert.throws(()=>process.kill(pid,0),e=>e.code==='ESRCH');
+});
 test('timeout preserves stdout and waits for close',async()=>{
   const r=await runManaged(process.execPath,['-e',`console.log('partial evidence');setInterval(()=>{},1000)`],{timeoutMs:1000});
   assert.equal(r.ok,false);assert.equal(r.timedOut,true);assert.match(r.text,/partial evidence/);

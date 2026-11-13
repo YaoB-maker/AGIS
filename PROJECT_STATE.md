@@ -1,21 +1,21 @@
 # AGIS 项目状态卡
 
-- 当前阶段：T-202文档REVIEWED、T-203连接契约与存储PASS，T-204发现/探测进行中。用户最新明确要求将当前代码和进度上传GitHub独立分支；不合并默认分支。
+- 当前阶段：T-201至T-205完成，下一项为T-206 Codex app-server原生驱动。用户要求将发现与进度上传GitHub独立分支；不合并默认分支。
 - 用户来源：2026-11-13要求确认各 Agent 接口、未来从客户端添加并自动检测；明确要求先做实施计划并上传 GitHub。
 - 项目根目录：当前 AGIS 仓库；状态、连接档案及运行证据仍只存本工作台。
 - 源码/文档基线：22339ddf769c6bb0e02b4360ddece039227a5318；此前产品快照cba89e3保留。
 - 实施目录：C:/Users/Windows/.codex/worktrees/agent-connections-local/AGIS，受管detached工作树。权限更新后已可写，已接回此前9份文档与固定日期测试修复；原checkout保留，不创建本地提交或推送。
-- 既有文档发布：codex/agent-connections-plan-20261113，最终fa695b024977b547897cb0d2e614c692457316eb，9/9文件精确核对。本轮新增实施进度仅本地维护。
+- 既有文档发布：codex/agent-connections-plan-20261113，最终fa695b024977b547897cb0d2e614c692457316eb，9/9文件精确核对。实现进度分支为codex/agent-connections-implementation-20261113。
 - 规则：AGENTS.md；SHA256 37AD45603C473C9BC2F9B89967079F72C8CF9633B72CC8D7EC105FB0F761038A。
 - 需求依据：[客户端接入设计补充](docs/superpowers/specs/2026-11-13-agent-connections-design.md)优先；[11月12日设计](docs/superpowers/specs/2026-11-12-hermes-dispatch-design.md)的Hermes职责、HD/HC和[原需求](docs/AGIS-开发需求文档-2026-11-11.md)未修订FR保留。
-- 当前计划：[客户端接入实施计划](docs/superpowers/plans/2026-11-13-agent-connections.md)；[接口调研](docs/reviews/2026-11-13-agent-interface-research.md)区分官方能力、本机版本与未实测项。
-- 任务状态源：TODO.md；T-201/T-202文档REVIEWED，T-203本地组件PASS，T-204进行中。最新完整回归543/543，随后静态发现专项3/3；协议探测未完成，不勾选T-204。
+- 当前计划：[客户端接入实施计划](docs/superpowers/plans/2026-11-13-agent-connections.md)；[接口调研](docs/reviews/2026-11-13-agent-interface-research.md)区分官方能力、本机版本与未实测项；[10Router运行模式分析](docs/reviews/2026-11-13-10router-runtime-analysis.md)记录可复用分层。
+- 任务状态源：TODO.md；T-201至T-205完成。最新完整回归570/570，0失败/取消/跳过，54.2秒；T-204发现与探测19/19、进程取消12/12，T-205 ACP fake Agent 7/7。真实Agent、客户端入口与真实闭环未完成。
 - 目标架构：客户端管理连接数据；ACP stdio优先，Codex原生RPC及Claude结构化CLI补齐；Hermes主控继续现有Gateway。MCP工具方向与模型网关分类分开。
 - 技术栈：Node>=20 ESM、Python bridge、JSON、WebView2；首版不默认新增运行依赖，安装/启用方案需具体核验。
 - 如何运行：node agis.mjs web --no-open；本轮不启动/重启服务或Gateway。
 - 验证基线：历史最近npm test记录531通过、0失败（2026-11-12，54.6秒）；本轮仅文档，不复跑产品测试，不作为新功能证据。
 - 本轮验证：独立文档审查三项问题已补齐并复核关闭；接力21任务、链接/覆盖9文件/24相对链接/16CN/19新任务及格式检查通过；GitHub首发9份文件逐份精确比对通过。证据见docs/reviews/2026-11-13-agent-connections-planning-review.md。
-- 当前执行：实现版本化连接契约、allowedRoles及本机持久存储。原Hermes gui不能透明附加ACP editor MCP；原生插件还缺可信admission绑定，T-213真实写入启用保持闸门，其他独立本地任务继续。
+- 当前执行：下一项实现Codex app-server原生驱动。通用ACP stdio驱动已用两个未知品牌fake Agent验证；原Hermes gui不能透明附加ACP editor MCP，原生插件还缺可信admission绑定，T-213真实写入启用保持闸门。
 - 真实验证条件：模型预算、临时目录、可信执行/验收身份和具体工具启用方式落实；OS重启单独约定窗口。A2A/WorkBuddy完整执行和自动安装为后续扩展。
-- 当前授权：用户追加要求本地TODO及逐项实施，完成一项勾选一项；不再上传后续进度和代码。不自动改原生Agent配置/安装依赖；真实模型预算和OS重启仍按具体任务落实。
-- 最后更新：2026-11-13，北京时间，Codex。
+- 当前授权：用户要求把10Router发现与当前进度同步远端，并继续逐项实施。不自动改原生Agent配置/安装依赖；真实模型预算和OS重启仍按具体任务落实。
+- 最后更新：2026-11-13，北京时间，Codex；T-204/T-205完成，完整回归570/570。

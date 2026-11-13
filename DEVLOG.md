@@ -87,3 +87,19 @@
 
 - 用户最新明确要求“上传云端”，授权本次将当前代码、测试、文档和TODO发布到GitHub独立分支codex/agent-connections-implementation-20261113；替代此前仅本地要求中关于本次上传的限制。
 - 当前快照T-203完整回归543/543，随后新增静态发现专项3/3；T-204仍进行中，不声称全部探测或产品验收完成。上传不包含.agis、runs、凭证或本机schema产物，不合并默认分支。
+
+## 2026-11-13 — 10Router分析、T-204完成
+
+- 拆解已安装10Router 1.7.1的桌面壳、本地服务、协议/流量适配、探测、存储、凭证、记录与更新流程；结论见docs/reviews/2026-11-13-10router-runtime-analysis.md。只采用运行时分层和边界原则，不采用全局MITM或集中接管登录态。
+- T-204先以缺失probe.mjs形成RED，随后实现有界stdio/HTTP元数据探测、持久取消、进程树复核、结构化证据与指纹缓存。Windows taskkill等待期间定时器仍可执行的问题以直接终止子进程加整树复核关闭。
+- HTTP探测拒绝重定向；最终报告持久化实际结果；排队取消不启动；程序文件变化即时使缓存失效。
+- T-204专项21/21、扩展探测边界9/9、完整回归553/553通过。真实协议会话、客户端入口、真实Agent任务与桌面恢复仍未验证。
+
+## 2026-11-13 — T-204独立审查修复、T-205 ACP驱动完成
+
+- 独立审查将T-204退回：任意launch.args可执行安装或业务参数、探测继承完整环境、任意protocol字符串或非零退出可冒充握手、HTTP先整包读取、无活动探测伪造取消确认、Windows detached后代逃逸、计划未先校验契约和缓存身份未核对。
+- T-204逐项补失败回归并修复：探测只接受白名单启动元数据与系统环境；结构化握手绑定允许的协议和成功退出；HTTP流式限额；网络失败稳定原因；取消意图单次消费；报告身份校验；进程树取消增加detached后代证据。
+- Windows进程树清理改为单次PowerShell事务：先冻结根与完整后代PID，再终止并复核同一快照。完整回归中旧的三阶段启动使超时取消达到4093ms并越过4000ms保护线；修复后定向超时约1.45秒，后代仍未存活。
+- T-205实现ACP stdio initialize、session/new、session/prompt、session/update、session/request_permission与session/cancel映射。同一驱动运行两个未知品牌fake Agent；权限回应绑定原生request ID、prompt ID和generation；取消只返回ACK，进程异常退出产生interrupted/process_exited。
+- 验证：发现与探测19/19、进程取消12/12、ACP 7/7；最终完整npm test 570/570，0失败/取消/跳过，54182ms。仅证明本地fake Agent与组件行为，不证明真实ACP Agent、Codex/Claude原生入口、客户端或桌面闭环。
+- T-204、T-205已在TODO勾选；下一实施入口为T-206 Codex app-server原生驱动。本轮未调用真实模型、未安装Agent、未修改原生配置，未合并默认分支。

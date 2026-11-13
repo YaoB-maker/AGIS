@@ -28,3 +28,13 @@ test('目录配置是声明式启动元数据，拒绝带路径穿越的命令�
   assert.throws(()=>discoverCandidates({roots:[],pathEntries:[],catalog:[{command:'../agent'}]}),/command/);
   assert.throws(()=>discoverCandidates({roots:[],pathEntries:[],catalog:[{command:'agent',script:'execute()'}]}),/field/);
 });
+
+test('目录元数据拒绝畸形ID、名称和驱动类型',()=>{
+  for(const entry of [
+    {id:42,command:'agent'},
+    {id:'',command:'agent'},
+    {displayName:{text:'agent'},command:'agent'},
+    {driverId:42,command:'agent'},
+    {driverId:'',command:'agent'},
+  ]) assert.throws(()=>discoverCandidates({roots:[],pathEntries:[],catalog:[entry]}),/catalog/i);
+});

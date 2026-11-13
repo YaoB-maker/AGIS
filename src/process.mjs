@@ -11,9 +11,9 @@ export function spawnManaged(command, args, options) {
     ...spawnOptions,
     ...(process.platform === 'win32' ? {} : { detached: true }),
   });
-  const state = { cancelled: false, timedOut: false, stopError: null, error: null };
+  const state = { cancelled: false, timedOut: false, stopError: null, error: null, treeStopped: false };
   child.managedState = state;
-  let closed = false, agentPid, processRecordError;
+  let closed = false, agentPid, processRecordError, treeSnapshot;
   let stopping;
   let timer;
   const stop = (reason = 'cancelled') => {
@@ -24,15 +24,18 @@ export function spawnManaged(command, args, options) {
     stopping = new Promise(resolve => {
       if (!child.pid) return resolve(); // failed spawn will emit error then close
       if (process.platform === 'win32') {
-        let killer;
-        try {
-          killer = spawn('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
-        } catch (e) { state.stopError = e.message; resolve(); return; }
-        let stderr = '';
-        killer.stderr.on('data', d => { stderr += d; });
-        killer.on('error', e => { state.stopError = e.message; });
-        killer.on('close', code => {
-          if (code !== 0) state.stopError ||= `停止进程树失败（${code}）：${stderr.trim()}`;
+        const rootPid = child.pid;
+        terminateWindowsTree(rootPid).then(result => {
+          treeSnapshot = result.capturedPids;
+          state.treeStopped = result.survivorPids.length === 0;
+          if (!state.treeStopped) {
+            state.stopError ||= result.error ||
+              `进程树关闭未确认：${result.survivorPids.join(',')}`;
+          }
+          resolve();
+        }).catch(error => {
+          state.stopError ||= `无法终止Windows进程树：${error.message}`;
+          try { child.kill('SIGKILL'); } catch {}
           resolve();
         });
       } else {
@@ -53,16 +56,27 @@ export function spawnManaged(command, args, options) {
     agentPid = child.pid;
     observeProcess({ pid: agentPid, startedAt: new Date().toISOString() });
   });
+  const naturalClose = new Promise(resolve => child.once('close', resolve));
   child.managedClose = new Promise((resolve, reject) => {
     child.on('error', e => { state.error = e.message; });
     child.once('close', async (code, exitSignal) => {
       closed = true;
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
-      await stopping;
+      if (stopping) await Promise.race([stopping, new Promise(resolve => setTimeout(resolve, 8000))]);
       if (agentPid) observeProcess({ pid: agentPid, closed: true });
       if (processRecordError) { reject(processRecordError); return; }
-      resolve({ ...state, code, signal: exitSignal });
+      let capturedSurvivors = [];
+      if (process.platform === 'win32' && treeSnapshot?.length) {
+        capturedSurvivors = treeSnapshot.filter(pid => {
+          try { process.kill(pid, 0); return true; } catch { return false; }
+        });
+      }
+      const verified = process.platform !== 'win32' || !stopping || state.treeStopped;
+      resolve({ ...state, code, signal: exitSignal,
+        processReleased: (!stopping || state.treeStopped || (process.platform !== 'win32' && !state.stopError)) &&
+          capturedSurvivors.length === 0 && verified,
+        capturedPids: treeSnapshot ? [...treeSnapshot] : [], survivorPids: capturedSurvivors });
     });
   });
   signal?.addEventListener('abort', onAbort, { once: true });
@@ -92,6 +106,85 @@ function nativeAdapterId(command, args = []) {
   if (args.includes('@deepseek-ai/dsh')) return 'dsh';
   if (bin.startsWith('qodercli')) return 'qoder';
   return bin;
+}
+
+/** Return the exact process records for a root's captured tree on Windows. */
+export async function captureProcessTree(rootPid) {
+  if (!Number.isSafeInteger(rootPid) || rootPid < 1) throw new Error('Invalid process id');
+  if (process.platform !== 'win32') return [{ pid: rootPid, startTime: null }];
+  const script = `$all=@(Get-CimInstance Win32_Process|Select-Object ProcessId,ParentProcessId,CreationDate);$ids=New-Object System.Collections.Generic.List[int];$ids.Add(${rootPid});do{$added=$false;foreach($p in $all){$id=[int]$p.ProcessId;$parent=[int]$p.ParentProcessId;if($ids.Contains($parent)-and -not $ids.Contains($id)){$ids.Add($id);$added=$true}}}while($added);@($all|Where-Object{$ids.Contains([int]$_.ProcessId)}|ForEach-Object{[pscustomobject]@{pid=[int]$_.ProcessId;startTime=[string]$_.CreationDate}})|ConvertTo-Json -Compress`;
+  const result = await new Promise((resolve, reject) => {
+    const child = spawn('powershell.exe', ['-NoLogo','-NoProfile','-NonInteractive','-Command',script],
+      { windowsHide: true, stdio: ['ignore','pipe','pipe'] });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', data => { stdout += data; });
+    child.stderr.on('data', data => { stderr += data; });
+    child.on('error', reject);
+    child.on('close', code => code === 0 ? resolve(stdout) :
+      reject(new Error(`Process tree capture failed (${code}): ${stderr.trim()}`)));
+  });
+  const parsed = JSON.parse(result.trim());
+  return (Array.isArray(parsed) ? parsed : [parsed]).map(item => ({
+    pid: Number(item.pid), startTime: item.startTime ? String(item.startTime) : null,
+  })).filter(item => Number.isSafeInteger(item.pid) && item.pid > 0);
+}
+
+/**
+ * Capture and terminate one Windows process tree in a single PowerShell
+ * transaction. Detached descendants are frozen by PID before any parent dies.
+ */
+export async function terminateWindowsTree(rootPid) {
+  if (!Number.isSafeInteger(rootPid) || rootPid < 1) throw new Error('Invalid process id');
+  if (process.platform !== 'win32') {
+    try { process.kill(rootPid, 'SIGKILL'); }
+    catch (error) { if (error.code !== 'ESRCH') throw error; }
+    return { capturedPids: [rootPid], survivorPids: [], error: null };
+  }
+  const script = `$ErrorActionPreference='Stop'
+$root=${rootPid}
+try {
+  $all=@(Get-CimInstance Win32_Process|Select-Object ProcessId,ParentProcessId,CreationDate)
+  $ids=New-Object System.Collections.Generic.List[int]
+  $ids.Add($root)
+  do {
+    $added=$false
+    foreach($p in $all) {
+      $id=[int]$p.ProcessId
+      $parent=[int]$p.ParentProcessId
+      if($ids.Contains($parent)-and -not $ids.Contains($id)) {$ids.Add($id);$added=$true}
+    }
+  } while($added)
+  $captured=@($ids.ToArray())
+  & taskkill.exe /PID $root /T /F *> $null
+  foreach($id in @($captured|Sort-Object -Descending)) {
+    Stop-Process -Id $id -Force -ErrorAction SilentlyContinue
+  }
+  $deadline=[DateTime]::UtcNow.AddSeconds(1)
+  do {
+    $survivors=@($captured|Where-Object {Get-Process -Id $_ -ErrorAction SilentlyContinue})
+    if($survivors.Count -eq 0) {break}
+    Start-Sleep -Milliseconds 25
+  } while([DateTime]::UtcNow -lt $deadline)
+  [pscustomobject]@{capturedPids=$captured;survivorPids=@($survivors|ForEach-Object{[int]$_.Id});error=$null}|ConvertTo-Json -Compress -Depth 3
+} catch {
+  [pscustomobject]@{capturedPids=@($root);survivorPids=@($root);error=[string]$_.Exception.Message}|ConvertTo-Json -Compress -Depth 3
+}`;
+  const output = await new Promise((resolve, reject) => {
+    const child = spawn('powershell.exe', ['-NoLogo','-NoProfile','-NonInteractive','-Command',script],
+      { windowsHide: true, stdio: ['ignore','pipe','pipe'] });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', data => { stdout += data; });
+    child.stderr.on('data', data => { stderr += data; });
+    child.on('error', reject);
+    child.on('close', code => code === 0 ? resolve(stdout) :
+      reject(new Error(`Process tree termination failed (${code}): ${stderr.trim()}`)));
+  });
+  const parsed = JSON.parse(output.trim());
+  const capturedPids = [...new Set((parsed.capturedPids ?? []).map(Number))]
+    .filter(pid => Number.isSafeInteger(pid) && pid > 0);
+  const survivorPids = [...new Set((parsed.survivorPids ?? []).map(Number))]
+    .filter(pid => Number.isSafeInteger(pid) && pid > 0);
+  return { capturedPids, survivorPids, error: parsed.error ? String(parsed.error) : null };
 }
 
 async function runProcess(command, args, { input, signal, timeoutMs, ...options } = {}) {

@@ -1,6 +1,6 @@
 # AGIS 开发任务（客户端 Agent 接入与通用调用）
 
-版本0.3（文档修订号），2026-11-13。唯一开发任务状态源；业务运行状态仍以.agis结构化记录为准。本版T-201～T-219共19项；T-201/202文档完成、T-203组件验证通过、T-204进行中，其余未执行。旧T-001/T-101仅保留文档完成事实，旧待办原样归档到[历史清单](docs/archive/2026-11-12-hermes-dispatch-todo.md)；映射见[当前实施计划](docs/superpowers/plans/2026-11-13-agent-connections.md)。
+版本0.6（文档修订号），2026-11-13。唯一开发任务状态源；业务运行状态仍以.agis结构化记录为准。本版T-201～T-219共19项；T-201至T-205完成，下一项为T-206。旧T-001/T-101仅保留文档完成事实，旧待办原样归档到[历史清单](docs/archive/2026-11-12-hermes-dispatch-todo.md)；映射见[当前实施计划](docs/superpowers/plans/2026-11-13-agent-connections.md)。
 
 - [x] T-001 旧可靠交付方案基线审查（历史完成）
   类型: 文档
@@ -47,23 +47,23 @@
   结果: PASS
   证据: docs/reviews/2026-11-13-agent-connections-storage.md
 
-- [/] T-204 静态候选发现与无模型接口探测
+- [x] T-204 静态候选发现与无模型接口探测
   类型: 开发
   依赖: T-203
   文件: src/agents/discovery.mjs, src/agents/probe.mjs, tests/agent-discovery.test.mjs, tests/agent-probe.test.mjs
   验收: CN-02至05；扫描不执行，元数据有界，未知/未登录/超时分开，调用模型和安装次数0
-  验证: 候选多版本、伪help、迟到结果、上限、指纹失效和请求计数测试
-  结果: 未执行
-  证据: 待生成
+  验证: 独立审查发现的危险参数、环境泄漏、伪握手、非零退出、HTTP流式限额、取消证据和Windows detached后代逃逸均有回归；发现与探测19/19、进程取消12/12
+  结果: PASS（本地组件验证）
+  证据: docs/reviews/2026-11-13-agent-discovery-probe.md
 
-- [ ] T-205 通用ACP stdio驱动
+- [x] T-205 通用ACP stdio驱动
   类型: 开发
   依赖: T-203
   文件: src/agents/drivers/acp.mjs, tests/agent-acp.test.mjs, tests/fixtures/agents/acp-agent.mjs
   验收: CN-07/08/11；同驱动运行两个未知品牌fixture，权限/事件/取消真实终态
-  验证: 真实本地假Agent进程、协议拆包、会话、权限代次和取消测试
-  结果: 未执行
-  证据: 待生成
+  验证: 真实本地假Agent进程、协议拆包、多轮会话、标准权限回应、取消ACK、异常退出和UTF-8长消息7/7
+  结果: PASS（本地fake Agent验证）
+  证据: docs/reviews/2026-11-13-agent-acp-driver.md
 
 - [ ] T-206 Codex app-server原生驱动
   类型: 开发

@@ -11,6 +11,14 @@ export function discoverCandidates({roots=[],pathEntries=(process.env.PATH??'').
   for(const entry of catalog) {
     if(!entry||typeof entry!=='object'||Array.isArray(entry)||Object.keys(entry).some(key=>!fields.has(key)))
       throw connectionError('invalid_catalog','Unknown catalog field');
+    for(const [key,max] of [['id',100],['displayName',200],['driverId',64]]) {
+      if(entry[key]!==undefined&&(typeof entry[key]!=='string'||!entry[key].trim()||entry[key].length>max||entry[key].includes('\0')))
+        throw connectionError('invalid_catalog',`Catalog ${key} must be a bounded string`);
+    }
+    if(entry.id!==undefined&&!/^[a-z0-9][a-z0-9._-]*$/i.test(entry.id))
+      throw connectionError('invalid_catalog','Catalog id has invalid characters');
+    if(entry.driverId!==undefined&&!/^[a-z0-9][a-z0-9._-]*$/i.test(entry.driverId))
+      throw connectionError('invalid_catalog','Catalog driverId has invalid characters');
     if(typeof entry.command!=='string'||!entry.command||entry.command.length>200||/[\\/\0]/.test(entry.command)||entry.command==='..')
       throw connectionError('invalid_catalog','Catalog command must be a file name');
     if(entry.args!==undefined&&(!Array.isArray(entry.args)||entry.args.length>64||entry.args.some(arg=>typeof arg!=='string'||arg.length>8192||arg.includes('\0'))))
