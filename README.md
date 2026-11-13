@@ -1,5 +1,7 @@
 # AGIS —— Agent Guild Intelligence System
 
+> 当前后续开发入口：[客户端添加 Agent、自动检测与通用调用计划](docs/superpowers/plans/2026-11-13-agent-connections.md)、[设计补充](docs/superpowers/specs/2026-11-13-agent-connections-design.md)、[任务状态](TODO.md)。这是已编制的实施计划，功能尚未实现；下文描述现有工作台基线。
+
 当前整合版提供“项目与目标”页面：注册本机 Git 项目，生成阶段计划，核对范围、预算和验收后明确批准并启动。默认最多两个项目、两个 Agent 外层调用并发；同项目写入串行，交付后可预览并明确采用成果。原聊天与任务入口保留。阶段余额接力只使用目标选定的执行器及冻结规则，详见 [Agent 接力](docs/model-relay.md)。
 
 文件上传：输入框支持选择、拖放与粘贴图片，单文件20MB、每任务最多8个附件。见 [上传说明](docs/uploads.md)。Windows 原生 WebView2 客户端的构建、启动和验收见 [桌面说明](docs/desktop.md)。余额不足时的主机受控模型接力、候选判断和审计边界见 [Agent 接力](docs/model-relay.md)。
