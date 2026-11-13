@@ -46,6 +46,19 @@ test('保存和导出拒绝常见认证头及内联凭证环境赋值',()=>{
   }
 });
 
+test('连接的所有自述文本字段都拒绝内联凭证，显式引用仍允许',()=>{
+  for(const patch of [
+    {displayName:'sk-'+'synthetic'.repeat(4)},
+    {driverVersion:'Bearer synthetic-token'},
+    {profileRef:'api_key=synthetic-private-value'},
+    {launch:{executable:'Authorization: Bearer synthetic-private-value',args:[]}},
+  ]) assert.throws(()=>validateConnection(input(patch)),code('inline_credential'));
+  assert.throws(()=>validateConnection(input({transport:'http',launch:undefined,
+    endpoint:'http://127.0.0.1:1/sk-'+'synthetic'.repeat(4)})),code('inline_credential'));
+  assert.equal(validateConnection(input({profileRef:'credential:agent-profile'})).profileRef,
+    'credential:agent-profile');
+});
+
 test('客户端保存同名及新品牌连接只新增数据，重建store后仍可读取且互不串改',t=>{
   const cwd=workspace(t), store=createConnectionStore({cwd});
   const first=store.createConnection(input({displayName:'相同名称'}));

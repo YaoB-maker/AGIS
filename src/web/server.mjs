@@ -25,6 +25,8 @@ import {withAgentBudget} from '../agent-budget.mjs';
 import {handleProjectsApi} from './projects-api.mjs';
 import { FUNDING_ORDER, RELAY_ROLES, loadRoutingConfig, saveRoutingConfig } from '../model-routing.mjs';
 import { collectModelInventory } from '../model-inventory.mjs';
+import {createAgentConnectionsApi,handleAgentConnectionsApiError} from './agent-connections-api.mjs';
+import {guardErrorPayload,guardRequest} from './request-guard.mjs';
 
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -48,15 +50,44 @@ export function startServer({ port = 5180, host = "127.0.0.1", cwd = process.cwd
   let jobs;
   let discovery;
   let projects,projectsError;
+  let agentConnections;
   let restoring = false;
   const nativeHermes=createAgent===createChat && mainAgentInfo().id==='hermes';
   const submit = input => { if(projectsError)throw new Error('项目管理状态无法核验，已暂停写任务，请先修复项目管理记录');if (restoring) throw new Error('经验版本正在恢复，请稍后提交新工作'); if(projects?.projectBusy('default'))throw new Error('当前项目的长期目标正在执行，请等待或暂停目标');const job=jobs.submit(input);projects?.notifyIdle();return job; };
   const chat = {accept:(message,options={})=>submit({message,requestId:options.requestId||crypto.randomUUID(),attachments:options.attachments||[]}),handle: async (message,emit,options={}) => {const job=options.job||chat.accept(message,options);let after=0;while(true){for(const event of jobs.events(job.id,after)){emit(event);after=event.eventId;}if(job.finishedAt)break;await new Promise(r=>setTimeout(r,100));}}};
 
   const server = http.createServer(async (req, res) => {
-    const url = new URL(req.url, `http://${req.headers.host}`);
+    const url = new URL(req.url, 'http://127.0.0.1');
     try {
       const json=(code,data)=>send(res,code,JSON.stringify(data),MIME['.json']);
+      const mutating=!['GET','HEAD','OPTIONS'].includes(req.method);
+      try {
+        guardRequest(req,{write:mutating});
+        if(/^\/api\/(?:agent-connections|agent-discovery)(?:\/|$)/.test(url.pathname))
+          guardRequest(req,{write:mutating,jsonContentType:mutating});
+      } catch(error) {
+        if(error?.reasonCode==='request_too_large')
+          return json(500,{error:error.message,reason:error.reasonCode});
+        if(error?.reasonCode==='invalid_request_url')
+          return json(400,{error:error.message,reason:error.reasonCode});
+        if(error?.reasonCode)return json(error.statusCode||403,guardErrorPayload(error));
+        throw error;
+      }
+      if(agentConnections&&/^\/api\/(?:agent-connections|agent-discovery|agent-probes)(?:\/|$)/.test(url.pathname)) {
+        try {
+          const handled=await agentConnections.handle({url,req,json,readJson:async()=>{
+            let value;
+            try {value=JSON.parse(await readBody(req));}
+            catch {throw Object.assign(new Error('请求必须是 JSON 对象'),{code:'invalid_json',statusCode:400});}
+            if(!value||Array.isArray(value)||typeof value!=='object')
+              throw Object.assign(new Error('请求必须是 JSON 对象'),{code:'invalid_json',statusCode:400});
+            return value;
+          }});
+          if(handled!==false)return;
+        } catch(error) {
+          return handleAgentConnectionsApiError(json,error);
+        }
+      }
       if(await handleProjectsApi({req,url,json,readBody,manager:projects,error:projectsError}))return;
       if(url.pathname==='/api/discovery'||url.pathname.startsWith('/api/discovery/')) {
         try {
@@ -208,11 +239,12 @@ export function startServer({ port = 5180, host = "127.0.0.1", cwd = process.cwd
 
   return new Promise((resolve, reject) => {
     server.on("error", reject);
-    server.on("close",()=>{try{discovery?.close();jobs?.close();projects?.close().catch(()=>{});}catch{}});
+    server.on("close",()=>{try{discovery?.close();jobs?.close();agentConnections?.close().catch(()=>{});projects?.close().catch(()=>{});}catch{}});
     server.listen(port, host, () => {try{
       const budgetedAgent=options=>{const agent=createAgent(options);return {...agent,handle:(...args)=>{if(projectsError)throw new Error('项目状态无法核验，写任务已暂停');return projects?withAgentBudget({invoke:projects.invokeLegacy},()=>agent.handle(...args)):agent.handle(...args);}};};
       jobs=createJobManager({cwd,createAgent:budgetedAgent,...(nativeHermes?{budgetMs:null}:{})});
       try{projects=createProjectManager({cwd,legacyBusy:()=>Boolean(jobs.isBusy?.()||jobs.active?.()||restoring),...projectOptions});}catch(error){projectsError=error;}
+      agentConnections=createAgentConnectionsApi({cwd});
       discovery=createDiscovery({cwd,listJobs:()=>jobs.list(),getJob:id=>jobs.get(id),submitJob:submit,isBusy:()=>restoring||(jobs.isBusy?jobs.isBusy():Boolean(jobs.active()||jobs.backgroundBusy?.()))});
       discovery.start();resolve({server,port:server.address().port,host,chat,projects});
     }catch(error){server.close();reject(error);}});

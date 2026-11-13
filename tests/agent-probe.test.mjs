@@ -209,6 +209,15 @@ test('旧修订的迟到结果不能覆盖新修订缓存',t=>{
   assert.equal(cache.get(newPlan).status,'handshake_ok');
 });
 
+test('探测指纹包含环境引用变化，凭证引用值改变会生成新探测',t=>{
+  const cwd=workspace(t);
+  const value=descriptor(cwd,`console.log(JSON.stringify({protocol:'acp',protocolVersion:1}))`);
+  const first=planProbe({...value,launch:{...value.launch,envRefs:{TOKEN:'env:FIRST_TOKEN'}}});
+  const second=planProbe({...value,launch:{...value.launch,envRefs:{TOKEN:'env:SECOND_TOKEN'}}});
+  assert.notEqual(first.descriptorFingerprint,second.descriptorFingerprint);
+  assert.notEqual(first.probeId,second.probeId);
+});
+
 test('HTTP探测不跟随重定向，非成功状态不能变成握手成功',async t=>{
   const cwd=workspace(t);
   const server=await import('node:http').then(({createServer})=>new Promise(resolve=>{

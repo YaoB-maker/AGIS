@@ -71,6 +71,16 @@ function safeStructuredValue(value,env) {
 function stateDirectory(cwd) {
   return path.join(path.resolve(cwd),'.agis','agent-connections','probes');
 }
+function atomicWriteJson(file,value) {
+  fs.mkdirSync(path.dirname(file),{recursive:true});
+  const temporary=`${file}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(temporary,JSON.stringify(value),{encoding:'utf8',mode:0o600});
+    fs.renameSync(temporary,file);
+  } finally {
+    try{fs.unlinkSync(temporary);}catch{}
+  }
+}
 function cancelFile(cwd,probeId) {
   return path.join(stateDirectory(cwd),`${probeId}.cancel.json`);
 }
@@ -274,7 +284,8 @@ export function planProbe(descriptor,{owner=randomUUID()}={}) {
     ...(descriptor.driverVersion!==undefined?{driverVersion:descriptor.driverVersion}:{}),
     transport:descriptor.transport,
     ...(descriptor.transport==='stdio'
-      ?{launch:{executable:descriptor.launch.executable,args:[...descriptor.launch.args]}}
+      ?{launch:{executable:descriptor.launch.executable,args:[...descriptor.launch.args],
+        envRefs:{...(descriptor.launch.envRefs??{})}}}
       :{endpoint:descriptor.endpoint}),
     ...(descriptor.profileRef!==undefined?{profileRef:descriptor.profileRef}:{}),
     ...(descriptor.credentialRef!==undefined?{credentialRef:descriptor.credentialRef}:{})};
@@ -365,7 +376,7 @@ export async function runProbe(plan,{cwd=process.cwd(),signal,stepTimeoutMs=plan
 
 export async function cancelProbe(plan,{cwd=process.cwd(),owner=plan.owner}={}) {
   if(!plan?.probeId||owner!==plan.owner) throw probeError('probe_owner_mismatch','Cancellation owner does not match probe owner');
-  writeJson(cancelFile(cwd,plan.probeId),{schemaVersion:1,probeId:plan.probeId,owner,
+  atomicWriteJson(cancelFile(cwd,plan.probeId),{schemaVersion:1,probeId:plan.probeId,owner,
     requestedAt:new Date().toISOString()});
   const active=activeControls.get(plan.probeId);
   if(active&&active.owner===owner) active.controller.abort();
