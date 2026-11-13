@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import {connectionError,validateConnection} from './connection-contract.mjs';
 import {createDriverRegistry} from './driver-registry.mjs';
+import {captureConnectionRuntime,inspectSnapshotRuntime} from './probe.mjs';
 
 const ROLE_ORDER=Object.freeze(['execute','verify']);
 const EVIDENCE_STATES=new Set(['supported','unsupported','unverified']);
@@ -107,6 +108,7 @@ export function createAgentRegistry({
   drivers=createDriverRegistry(),
   snapshotTtlMs=24*60*60*1000,
   now=()=>new Date(),
+  cwd=process.cwd(),
 }={}) {
   if(!store||typeof store.listConnections!=='function'||typeof store.getConnection!=='function')
     throw connectionError('invalid_agent_registry','A connection store is required');
@@ -140,6 +142,20 @@ export function createAgentRegistry({
           if(!independent(identity,normalizeIdentity(execution),{strictIdentity:true}))
             throw connectionError('identity_not_independent','Verifier identity is not independent from the writer');
       }
+      const runtimeCwd=requirements.cwd??cwd;
+      const runtimeBinding=captureConnectionRuntime(descriptor,{drivers,cwd:runtimeCwd});
+      const evidence=descriptor.probeEvidence;
+      if(evidence?.runtimeBinding) {
+        if(descriptor.transport==='http') {
+          const checkedAt=Date.parse(evidence.checkedAt),current=now().getTime();
+          if(!Number.isFinite(checkedAt)||current<checkedAt||current-checkedAt>10*60*1000)
+            throw connectionError('probe_recheck_required','Remote probe expired; probe again before new work');
+        }
+        const inspection=inspectSnapshotRuntime({connection:descriptor,runtimeBinding:evidence.runtimeBinding},{drivers,cwd:runtimeCwd});
+        if(!inspection.matches)throw connectionError('probe_recheck_required','Agent program or driver changed; probe again before new work');
+      } else if(evidence?.descriptorFingerprint) {
+        throw connectionError('probe_recheck_required','Legacy probe runtime cannot be verified; probe again before new work');
+      }
       const createdAt=now().toISOString();
       const snapshot=deepFreeze({
         snapshotId:crypto.randomUUID(),
@@ -155,6 +171,7 @@ export function createAgentRegistry({
         driverId:descriptor.driverId,
         driverVersion:descriptor.driverVersion??null,
         resolvedDriverVersion:driver.driverVersion,
+        runtimeBinding,
         transport:descriptor.transport,
         connection:structuredClone(descriptor),
         fingerprint:digest(fingerprintInput(descriptor)),

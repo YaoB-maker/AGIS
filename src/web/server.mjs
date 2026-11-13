@@ -84,6 +84,16 @@ export function startServer({ port = 5180, host = "127.0.0.1", cwd = process.cwd
         if(req.method!=='GET'||(req.headers.origin&&req.headers.origin!==`http://${req.headers.host}`)||req.headers['sec-fetch-site']!=='same-origin')return json(403,{code:'user_context_required'});
         return json(200,{token:uiToken});
       }
+      const nativeRecovery=url.pathname.match(/^\/api\/jobs\/([a-zA-Z0-9_-]{1,150})\/reconcile$/);
+      if(nativeRecovery){
+        if(req.method!=='POST')return json(405,{code:'invalid_request'});
+        if(req.headers['x-agis-ui-token']!==uiToken||req.headers['x-agis-tool-token'])return json(403,{code:'user_context_required'});
+        guardRequest(req,{write:true,jsonContentType:true});
+        const recoveryBody=await readBody(req);const input=recoveryBody.trim()?JSON.parse(recoveryBody):{};
+        if(!input||Array.isArray(input)||typeof input!=='object'||Object.keys(input).length)return json(400,{code:'invalid_request'});
+        try{return json(200,await jobs.reconcileNativeWork(nativeRecovery[1],id=>nativeTools.reconcileNativeWork(id)));}
+        catch(error){return json(error.statusCode||409,{code:error.code||'native_recovery_failed',error:String(error.message)});}
+      }
       if(nativeTools && await nativeTools.api.handle({req,url,json,readBody}))return;
       if(agentConnections&&/^\/api\/(?:agent-connections|agent-discovery|agent-probes)(?:\/|$)/.test(url.pathname)) {
         try {

@@ -1,39 +1,19 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {writeJson} from '../store.mjs';
+import {createConnectionPersistence} from './connection-migrations.mjs';
 import {connectionError,validateConnection,validateConnectionInput} from './connection-contract.mjs';
 
-export function createConnectionStore({cwd=process.cwd(),now=()=>new Date()}={}) {
+export function createConnectionStore({cwd=process.cwd(),now=()=>new Date(),recoveryFault,lockOwnerStatus}={}) {
   const directory=path.join(path.resolve(cwd),'.agis','agent-connections');
-  const file=path.join(directory,'connections.json'),lock=path.join(directory,'connections.lock');
-  function read() {
-    let content;
-    try {content=fs.readFileSync(file,'utf8');}
-    catch(error) {if(error.code==='ENOENT')return {schemaVersion:1,connections:[]};throw error;}
-    try {
-      const record=JSON.parse(content);
-      if(record.schemaVersion!==1||!Array.isArray(record.connections)||Object.keys(record).some(key=>!['schemaVersion','connections'].includes(key))) throw new Error('Invalid store schema');
-      const ids=new Set();
-      for(const entry of record.connections){
-        validateConnection(entry);
-        if(!entry.id||!entry.revision||!entry.createdAt||!entry.updatedAt||ids.has(entry.id))throw new Error('Invalid persisted identity');
-        ids.add(entry.id);
-      }
-      return record;
-    } catch {throw connectionError('connection_store_corrupt','Connection store is corrupt or unsupported; original retained');}
-  }
-  function transact(change) {
-    fs.mkdirSync(directory,{recursive:true});
-    let fd;
-    try {fd=fs.openSync(lock,'wx',0o600);}
-    catch(error){if(error.code==='EEXIST')throw connectionError('connection_store_busy','Another connection update is in progress');throw error;}
-    try {const record=read(),result=change(record);writeJson(file,record);return structuredClone(result);}
-    finally {fs.closeSync(fd);fs.unlinkSync(lock);}
-  }
+  const persistence=createConnectionPersistence({directory,now,recoveryFault,lockOwnerStatus});
+  const read=()=>persistence.read();
+  const transact=change=>persistence.transact(change);
   function find(record,id) {
     const entry=record.connections.find(item=>item.id===id);
-    if(!entry)throw connectionError('connection_not_found','Unknown connection');
+    if(!entry) {
+      if((record.quarantined??[]).some(item=>item.id===id))throw connectionError('connection_quarantined','Connection record is quarantined');
+      throw connectionError('connection_not_found','Unknown connection');
+    }
     return entry;
   }
   function edit(id,expectedRevision,change) {
@@ -63,6 +43,8 @@ export function createConnectionStore({cwd=process.cwd(),now=()=>new Date()}={})
     return next;
   }
   return {
+    getRecoveryDiagnostics() {return persistence.diagnostics();},
+    rollbackMigration(options) {return persistence.rollback(options);},
     createConnection(input) {
       const checked=validateConnectionInput(input);
       return transact(record=>{

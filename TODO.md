@@ -1,6 +1,6 @@
 # AGIS 开发任务（客户端 Agent 接入与通用调用）
 
-版本0.13（文档修订号），2026-11-13。唯一开发任务状态源；业务运行状态仍以.agis结构化记录为准。本版T-201～T-219共19项；T-201至T-213完成，下一项为T-214。旧T-001/T-101仅保留文档完成事实，旧待办原样归档到[历史清单](docs/archive/2026-11-12-hermes-dispatch-todo.md)；映射见[当前实施计划](docs/superpowers/plans/2026-11-13-agent-connections.md)。
+版本0.14（文档修订号），2026-11-13。唯一开发任务状态源；业务运行状态仍以.agis结构化记录为准。本版T-201～T-219共19项；T-201至T-214完成，下一项为T-215。旧T-001/T-101仅保留文档完成事实，旧待办原样归档到[历史清单](docs/archive/2026-11-12-hermes-dispatch-todo.md)；映射见[当前实施计划](docs/superpowers/plans/2026-11-13-agent-connections.md)。
 
 - [x] T-001 旧可靠交付方案基线审查（历史完成）
   类型: 文档
@@ -137,14 +137,14 @@
   结果: PASS（本地协议/生产接线；联合17/17；Python 11/11+19/19；全量691/691）
   证据: docs/reviews/2026-11-13-hermes-dynamic-tools.md
 
-- [ ] T-214 连接/工作恢复、目录绑定及增量迁移
+- [x] T-214 连接/工作恢复、目录绑定及增量迁移
   类型: 开发
   依赖: T-213
-  文件: src/agents/connection-store.mjs, src/agents/probe.mjs, src/jobs.mjs, src/projects.mjs, src/chat-workspace.mjs, src/native-hermes.mjs, tools/hermes-gateway.py, tests/agent-connections-recovery.test.mjs, tests/dispatch-recovery.test.mjs
+  文件: src/agents/connection-store.mjs, src/agents/connection-migrations.mjs, src/agents/probe.mjs, src/agents/registry.mjs, src/dispatch-recovery.mjs, src/dispatch-store.mjs, src/dispatch.mjs, src/jobs.mjs, src/projects.mjs, src/chat-workspace.mjs, src/native-hermes.mjs, src/native-tool-runtime.mjs, src/web/agent-connections-api.mjs, src/web/dispatch-api.mjs, src/web/server.mjs, tools/hermes-gateway.py, tests/agent-connections-recovery.test.mjs, tests/dispatch-recovery.test.mjs, tests/dispatch-store-recovery.test.mjs, tests/native-context-recovery.test.mjs
   验收: HC-02/03/06；CN-06/11/14；R-01/03/07/08；不因历史加载冒认执行恢复
   验证: 四窗口、cwd漂移、事件gap/回应丢失与代次、stopping/pausing、程序升级、PID复用、损坏/回退
-  结果: 未执行
-  证据: 待生成
+  结果: PASS（本地恢复、迁移与未知对账；存储侧独立审查修复；全量766/766）
+  证据: docs/reviews/2026-11-13-agent-connections-recovery.md、docs/reviews/2026-11-13-native-context-recovery.md
 
 - [ ] T-215 独立验收、manifest和采用对账
   类型: 开发

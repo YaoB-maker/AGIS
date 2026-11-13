@@ -460,16 +460,17 @@ async def run(request):
             elif kind in ("approval.request", "clarify.request"):
                 pid = payload.get("prompt_id")
                 if pending.request(pid, kind.split(".")[0], generation):
-                    emit("native_request", promptId=pid, kind=kind.split(".")[0], executionGeneration=generation,
+                    emit("native_request", promptId=pid, kind=kind.split(".")[0], executionGeneration=generation, admissionId=admission,
                          text=(str(payload.get("question") or payload.get("description") or payload.get("text") or "Hermes 需要你的回应")
                                + ("\n" + str(payload["command"]) if payload.get("command") else ""))[:5000],
                          choices=payload.get("choices") or [])
             elif kind in ("approval.settled", "clarify.settled"):
                 pid = payload.get("prompt_id")
                 if pending.settle(pid, generation):
-                    emit("native_settled", promptId=pid, executionGeneration=generation)
+                    emit("native_settled", promptId=pid, executionGeneration=generation, admissionId=admission)
             elif kind == "session.replay_gap":
                 replay["needed"] = True
+                emit("native_gap", admissionId=admission, executionGeneration=generation)
                 emit("status", text="Hermes 事件存在缺口，正在查询原会话快照")
 
         while True:
@@ -480,6 +481,8 @@ async def run(request):
                 process_event(frame.get("params", {}))
             if replay["needed"]:
                 replay["needed"] = not await refresh_prompt_snapshot(client, sid, admission, pending, process_event, emit, workspace_path=request.get("workspace_path"), binding=binding, state=state)
+                if not replay["needed"]:
+                    emit("native_gap_reconciled", admissionId=admission, executionGeneration=(state or {}).get("execution_generation"))
             while not commands.empty():
                 command = commands.get_nowait()
                 if command.get("type") == "stop" and not stopping:

@@ -3,7 +3,7 @@ import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {createConnectionStore} from '../agents/connection-store.mjs';
 import {discoverCandidates} from '../agents/discovery.mjs';
-import {planProbe, runProbe, cancelProbe} from '../agents/probe.mjs';
+import {planProbe, runProbe, cancelProbe, createProbeCache} from '../agents/probe.mjs';
 import {guardErrorPayload} from './request-guard.mjs';
 
 const PROBE_ID = /^[a-f0-9]{32}$/;
@@ -99,8 +99,15 @@ function saveProbeRecord(cwd, probe) {
 function loadProbeRecord(cwd, probeId) {
   if (!PROBE_ID.test(String(probeId ?? ''))) throw apiError('probe_not_found', '未知探测', 404);
   const file = path.join(path.resolve(cwd), '.agis', 'agent-connections', 'probes', `${probeId}.api.json`);
-  try {return JSON.parse(fs.readFileSync(file, 'utf8'));}
-  catch {throw apiError('probe_not_found', '未知探测', 404);}
+  try {
+    const record=JSON.parse(fs.readFileSync(file, 'utf8'));
+    if(record.schemaVersion!==1||record.probeId!==probeId)throw new Error('Invalid probe record');
+    if(!record.finishedAt&&['queued','probing','cancelling'].includes(record.status)) {
+      record.status='unknown';
+      record.report={...(record.report??{}),status:'unknown',reasonCode:'probe_execution_unknown',processReleased:false};
+    }
+    return record;
+  } catch {throw apiError('probe_not_found', '未知探测', 404);}
 }
 function probeSnapshot(probe) {
   const {descriptor, report, ...publicFields} = probe;
@@ -114,7 +121,7 @@ function readConnectionList(store, includeDeleted) {
     .map(entry => publicConnection(entry, {includeDeleted}))
     .filter(Boolean);
 }
-function probeEvidenceForSave(body, record, plan) {
+function probeEvidenceForSave(body, record, plan, cwd) {
   const descriptor = descriptorFromProbe(body?.connection);
   if (!body?.probeId && !body?.descriptorFingerprint) {
     return {descriptor, probeEvidence: null};
@@ -129,15 +136,15 @@ function probeEvidenceForSave(body, record, plan) {
     throw apiError('probe_descriptor_changed', '连接描述已改变，请重新检测');
   if (['queued', 'probing', 'cancelling'].includes(record.status))
     throw apiError('probe_not_finished', '探测尚未结束', 409);
-  const candidatePlan = plan({...descriptor, id: record.descriptor.id, revision: record.descriptor.revision});
+  const candidatePlan = plan({...descriptor, id: record.descriptor.id, revision: record.descriptor.revision}, {cwd});
   if (candidatePlan.descriptorFingerprint !== body.descriptorFingerprint)
     throw apiError('probe_descriptor_changed', '连接描述已改变，请重新检测');
-  const planned = plan(record.descriptor, {owner: record.owner});
+  const planned = plan(record.descriptor, {owner: record.owner,cwd});
   if (planned.descriptorFingerprint !== body.descriptorFingerprint)
     throw apiError('probe_descriptor_changed', '连接描述已改变，请重新检测');
   return {
     descriptor,
-    probeEvidence: publicProbeReport(probeSnapshot(record)),
+    probeEvidence: publicProbeReport({...probeSnapshot(record),runtimeBinding:planned.runtimeBinding}),
   };
 }
 export function createAgentConnectionsApi({
@@ -148,6 +155,7 @@ export function createAgentConnectionsApi({
   run = runProbe,
   cancel = cancelProbe,
 } = {}) {
+  const cache=createProbeCache({cwd});
   const probes = new Map();
   const running = new Map();
   let closed = false;
@@ -187,11 +195,13 @@ export function createAgentConnectionsApi({
     } else {
       record.report = report;
     }
+    record.report.runtimeBinding??=record.runtimeBinding;
     record.status = record.report.status;
     if (record.cancelledAt && record.report.status === 'unknown')
       record.cancelReceipt = structuredClone(record.report.cancelReceipt);
     record.finishedAt = new Date().toISOString();
     try {saveProbeRecord(cwd, persistedProbe(record));} catch {}
+    try {cache.put({...record,transport:record.descriptor.transport},record.report);} catch {}
     running.delete(probeId);
   }
 
@@ -199,7 +209,7 @@ export function createAgentConnectionsApi({
     const inputDescriptor = descriptorFromProbe(body?.descriptor);
     const descriptor = mergeStoredEnvRefs(inputDescriptor, storedDescriptor(store, inputDescriptor.id));
     let planValue;
-    try {planValue = plan(descriptor);}
+    try {planValue = plan(descriptor,{cwd});}
     catch (error) {
       if (['inline_credential', 'invalid_probe', 'unsupported_transport', 'unsafe_probe_launch',
         'invalid_connection', 'unsupported_schema'].includes(error?.code))
@@ -222,6 +232,7 @@ export function createAgentConnectionsApi({
       descriptorFingerprint: planValue.descriptorFingerprint,
       driverId: planValue.driverId,
       driverVersion: planValue.driverVersion,
+      runtimeBinding: planValue.runtimeBinding,
       status: 'probing',
       startedAt: new Date().toISOString(),
       descriptor: structuredClone(planValue.fingerprintInput),
@@ -258,7 +269,7 @@ export function createAgentConnectionsApi({
       throw apiError('probe_owner_mismatch', '取消请求不属于本次探测', 403);
     if (record.cancelReceipt) return {cancel: structuredClone(record.cancelReceipt)};
     let planValue;
-    try {planValue = plan(record.descriptor, {owner: record.owner});}
+    try {planValue = plan(record.descriptor, {owner: record.owner,cwd});}
     catch (error) {
       throw apiError(error?.code || 'probe_cancel_unavailable',
         error?.message || '无法核验探测取消归属', 409);
@@ -283,7 +294,8 @@ export function createAgentConnectionsApi({
       if (url.pathname === '/api/agent-connections') {
         if (req.method === 'GET') {
           const includeDeleted = url.searchParams.get('includeDeleted') === 'true';
-          return json(200, {connections: readConnectionList(store, includeDeleted)});
+          return json(200, {connections: readConnectionList(store, includeDeleted),
+            ...(store.getRecoveryDiagnostics?{recovery:store.getRecoveryDiagnostics()}:{} )});
         }
         if (req.method === 'POST') {
           const body = await readJson();
@@ -294,7 +306,7 @@ export function createAgentConnectionsApi({
                 catch {return null;}
               })()
               : null;
-            const evidence = probeEvidenceForSave(body, record, plan);
+            const evidence = probeEvidenceForSave(body, record, plan, cwd);
             const {
               id: ignoredId,
               revision: ignoredRevision,
@@ -364,7 +376,7 @@ export function createAgentConnectionsApi({
                 endpoint: patch.endpoint === null ? undefined : patch.endpoint ?? existing.endpoint,
                 profileRef: patch.profileRef === null ? undefined : patch.profileRef ?? existing.profileRef,
                 credentialRef: patch.credentialRef === null ? undefined : patch.credentialRef ?? existing.credentialRef,
-              }, probeId, descriptorFingerprint}, record, plan).probeEvidence;
+              }, probeId, descriptorFingerprint}, record, plan, cwd).probeEvidence;
             })()
             : null;
           updated = probeEvidence

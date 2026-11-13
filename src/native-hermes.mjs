@@ -6,7 +6,7 @@ import {StringDecoder} from 'node:string_decoder';
 import {fileURLToPath} from 'node:url';
 import {resolveHermesRuntime} from './settings.mjs';
 import {redactDiagnostics} from './diagnostics.mjs';
-import {workspaceState} from './chat-workspace.mjs';
+import {workspaceState,assertWorkspaceBinding} from './chat-workspace.mjs';
 
 const controls = new Map();
 export async function respondNative(jobId, promptId, answer) {
@@ -23,13 +23,13 @@ export function nativeInvocation(env=process.env) {
 }
 
 export function createNativeHermesAgent({cwd=process.cwd(),spawnProcess=spawn,invocation=nativeInvocation}={}) {
-  return {name:'hermes', async handle(message,emit=()=>{},{signal,jobId=crypto.randomUUID(),requestId=jobId,attachments=[],retryRunId,onNativeSession,onNativeAdmission,nativeBindingHandshake=false}={}) {
+  return {name:'hermes', async handle(message,emit=()=>{},{signal,jobId=crypto.randomUUID(),requestId=jobId,attachments=[],retryRunId,onNativeSession,onNativeAdmission,nativeBindingHandshake=false,workspaceBinding}={}) {
     signal?.throwIfAborted();
     if(retryRunId)throw new Error('旧管线运行不能作为原生会话自动重放，请在原生会话中明确续做');
     const {python,script}=invocation();
     const stateDir=path.join(cwd,'.agis','native-hermes');fs.mkdirSync(stateDir,{recursive:true});
     const stateFile=path.join(stateDir,crypto.createHash('sha256').update(String(requestId)).digest('hex')+'.json');
-    const workspace=workspaceState(cwd).selectedPath;
+    const workspace=workspaceBinding?assertWorkspaceBinding(cwd,workspaceBinding):workspaceState(cwd).selectedPath;
     const workspaceKey=workspace?crypto.createHash('sha256').update(process.platform==='win32'?workspace.toLowerCase():workspace).digest('hex'):null;
     const bindingFile=workspaceKey?path.join(stateDir,'bindings',workspaceKey+'.json'):path.join(stateDir,'conversation.json');
     const request={message:String(message),input_id:String(requestId),state_file:stateFile,binding_file:bindingFile,workspace_path:workspace};
@@ -43,11 +43,12 @@ export function createNativeHermesAgent({cwd=process.cwd(),spawnProcess=spawn,in
       try{child=spawnProcess(python,['-I','-X','utf8',script],{cwd,windowsHide:true,env:{...process.env},stdio:['pipe','pipe','pipe']});}
       catch(error){reject(error);return;}
       let buffer='',result=null,stderr='',failure=null,stopTimer;
-      const decoder=new StringDecoder('utf8'),pending=new Map(),questions=new Map();
+      const decoder=new StringDecoder('utf8'),pending=new Map(),questions=new Map();let gapPending=false;
       const send=value=>{if(!child.stdin.destroyed)child.stdin.write(JSON.stringify(value)+'\n');};
       const stop=()=>{send({type:'stop'});stopTimer ||= setTimeout(()=>{failure=Object.assign(new Error('未能确认 Hermes 已停止，请在 Hermes 中核查该会话'),{stopUnconfirmed:true});child.kill();},20000);};
       const control={respond:(promptId,answer)=>new Promise((yes,no)=>{
         const question=questions.get(promptId);
+        if(gapPending){no(new Error('Hermes 事件缺口尚未核实，请刷新原会话'));return;}
         if(!question||typeof answer!=='string'||answer.length>30000){no(new Error('回应或问题标识无效'));return;}
         if(question.kind==='approval'&&!question.choices.includes(answer)){no(new Error('权限选择无效'));return;}
         const id=crypto.randomUUID();
@@ -75,10 +76,16 @@ export function createNativeHermesAgent({cwd=process.cwd(),spawnProcess=spawn,in
         if(event.type==='response_ack'){
           const p=pending.get(event.requestId);if(p){clearTimeout(p.timer);pending.delete(event.requestId);event.ok?p.yes({ok:true}):p.no(new Error(event.error));}return;
         }
+        if(event.type==='native_gap'){gapPending=true;emit(event);return;}
+        if(event.type==='native_gap_reconciled'){gapPending=false;emit(event);return;}
         if(event.type==='native_request'){
+          const prior=questions.get(event.promptId);
+          if(Number.isSafeInteger(prior?.executionGeneration)&&(!Number.isSafeInteger(event.executionGeneration)||event.executionGeneration<prior.executionGeneration)){emit({type:'native_prompt_evidence',accepted:false,event});return;}
           questions.set(event.promptId,event);emit(event);emit({type:'phase',phase:'waiting_user',needsUser:true,reason:'Hermes 需要你的回应'});return;
         }
         if(event.type==='native_settled'){
+          const prior=questions.get(event.promptId);
+          if(Number.isSafeInteger(prior?.executionGeneration)&&(!Number.isSafeInteger(event.executionGeneration)||event.executionGeneration<prior.executionGeneration)||(prior?.admissionId&&event.admissionId&&prior.admissionId!==event.admissionId)){emit({type:'native_prompt_evidence',accepted:false,event});return;}
           questions.delete(event.promptId);emit(event);if(!questions.size)emit({type:'phase',phase:'executing',needsUser:false,reason:null});return;
         }
         if(['native_session','native_delta','log','status'].includes(event.type)){
@@ -98,8 +105,8 @@ export function createNativeHermesAgent({cwd=process.cwd(),spawnProcess=spawn,in
         clearTimeout(stopTimer);signal?.removeEventListener('abort',stop);controls.delete(jobId);
         for(const p of pending.values()){clearTimeout(p.timer);p.no(new Error('Hermes 回合连接已结束'));}
         if(failure){reject(failure);return;}
-        if(!result||code!==0){reject(new Error('Hermes 连接中断，结果未知，请在 Hermes 核查；不自动重发。'+redactDiagnostics(stderr)));return;}
-        if(signal?.aborted){if(result.outcome!=='interrupted'&&result.outcome!=='completed'){reject(new Error('Hermes 未确认停止'));return;}reject(signal.reason || new Error('已停止'));return;}
+        if(!result||code!==0){reject(Object.assign(new Error('Hermes 连接中断，结果未知，请在 Hermes 核查；不自动重发。'+redactDiagnostics(stderr)),{executionUnknown:true,code:'native_execution_unknown'}));return;}
+        if(signal?.aborted){if(result.outcome!=='interrupted'&&result.outcome!=='completed'){reject(Object.assign(new Error('Hermes 未确认停止'),{stopUnconfirmed:true,code:'native_stop_unconfirmed'}));return;}reject(signal.reason || new Error('已停止'));return;}
         if(!result.ok){reject(new Error(redactDiagnostics(result.error || 'Hermes 回合未完成')));return;}
         emit({type:'reply',text:redactDiagnostics(result.text)});resolve();
       });

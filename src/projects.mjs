@@ -143,10 +143,22 @@ export function createProjectManager({cwd=process.cwd(),workspaceProvider=worksp
  }
  function recover(){for(const g of goals.values()){
   if(g.readOnly)continue;
+  if(['running','queued','recovering','pausing','stopping'].includes(g.status)){const file=path.join(home,g.projectId,'goals',g.id+'.json');fs.copyFileSync(file,file+'.backup.'+crypto.randomUUID(),fs.constants.COPYFILE_EXCL);}
   for(const ledger of [g.ledger,g.preparation]){if(!ledger)continue;for(const r of ledger.reservations||[])if(r.status==='reserved'){ledger.reservedMs=Math.max(0,ledger.reservedMs-r.maxMs);ledger.activeMs+=r.maxMs;r.status='charged_after_restart';}}
   if(g.status==='planning'){pauseState(g,'planning_interrupted');continue;}
-  if(!['running','queued','recovering','pausing'].includes(g.status)){save(g);continue;}
+  if(!['running','queued','recovering','pausing','stopping'].includes(g.status)){save(g);continue;}
   try{
+   g.requestedStop||=g.status==='stopping'?'stop':g.status==='pausing'?'pause':null;
+   const leaseId='project:'+g.id,oldLease=executionLeases.state(leaseId);
+   const pendingProcesses=(g.processes||[]).filter(p=>!p.closed);
+   const processChecks=pendingProcesses.map(p=>({pid:p.pid,alive:Number.isInteger(p.pid)?processAlive(p.pid):null,closed:false}));
+   if(pendingProcesses.length||oldLease&&['active','stopping','unknown'].includes(oldLease.status)&&!(g.processes||[]).length){
+    g.recovery={status:'unknown',originalStatus:g.status,requestedStop:g.requestedStop,processReleased:false,reasonCode:'process_unverified',processChecks};
+    if(!oldLease)executionLeases.acquire({leaseId,controllerId:leaseId,projectId:path.resolve(project(g.projectId).root),mode:'write',allowedPaths:['.']});
+    executionLeases.reconcile({leaseId,controllerId:leaseId,processReleased:false,evidence:g.recovery});
+    throw fault('无法确认旧执行进程已经退出','process_unverified');
+   }
+   if(oldLease&&['active','stopping','unknown'].includes(oldLease.status)&&(g.processes||[]).length){executionLeases.reconcile({leaseId,controllerId:leaseId,processReleased:true,evidence:{reasonCode:'original_processes_exited'}});}
    if(g.requestedStop==='stop'){g.status='stopped';g.reason='user_stopped';g.requestedStop=null;save(g);continue;}
    if(g.requestedStop==='pause'){g.requestedStop=null;pauseState(g,'user_paused',false);continue;}
    authorized(project(g.projectId),g);

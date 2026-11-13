@@ -30,7 +30,7 @@ export function createDispatchApi({cwd=process.cwd(),dispatcher,registry,nativeB
   return {
     async handle({req,url,json,readBody}) {
       const native = url.pathname === '/api/native-tools';
-      const ui = url.pathname.match(/^\/api\/dispatch\/([a-zA-Z0-9_-]{1,150})\/(respond|responses\/([a-zA-Z0-9_-]{1,150}))$/);
+      const ui = url.pathname.match(/^\/api\/dispatch\/([a-zA-Z0-9_-]{1,150})\/(respond|reconcile|responses\/([a-zA-Z0-9_-]{1,150}))$/);
       if (!native && !ui) return false;
       try {
         guardRequest(req,{write:req.method!=='GET',jsonContentType:req.method!=='GET'});
@@ -40,7 +40,11 @@ export function createDispatchApi({cwd=process.cwd(),dispatcher,registry,nativeB
           const user = await resolveUser(req);
           if (!user?.userId) throw fail('user_context_required','User response requires a trusted UI session',403);
           let value;
-          if (ui[2] === 'respond') {
+          if (ui[2] === 'reconcile') {
+            if(req.method!=='POST')throw fail('invalid_request','POST required',405);
+            object(JSON.parse(await readBody(req)),[]);
+            value=await dispatcher.reconcile(user,ui[1]);
+          } else if (ui[2] === 'respond') {
             if (req.method !== 'POST') throw fail('invalid_request','POST required',405);
             const input = JSON.parse(await readBody(req));
             if (input.taskId !== undefined && input.taskId !== ui[1]) throw fail('invalid_request','Task binding mismatch');

@@ -5,6 +5,7 @@ import {prepareRetry} from './main-agent.mjs';
 import {policySnapshot,nativePolicySnapshot,classifyFailure} from './policy.mjs';
 import {createLearningQueue} from './background-learning.mjs';
 import {createExecutionLeases} from './execution-leases.mjs';
+import {reconcileNativeWork as inspectFrozenNativeWork} from './native-tool-runtime.mjs';
 export function createJobs({cwd=process.cwd(),createAgent=createChat,leases=createExecutionLeases({cwd}),leaseMode='write',budgetMs=createAgent===createChat&&mainAgentInfo().id==='hermes'?null:policySnapshot().limits.jobBudgetMs}={}){
  if(budgetMs!==null&&(!Number.isFinite(budgetMs)||budgetMs<=0||budgetMs>policySnapshot().limits.jobBudgetMs))throw new Error('budgetMs 必须为不超过整项工作预算的正数，或 null 表示无外层时限');
 
@@ -25,7 +26,12 @@ export function createJobs({cwd=process.cwd(),createAgent=createChat,leases=crea
  }else writeJson(controlFile,{paused});
  const save=j=>writeJson(path.join(dir,j.id+'.json'),j);
  const learning=createLearningQueue({cwd,event,onIdle:()=>{if(closeRequested&&!active&&!maintenance&&!learning.busy())releaseLock();}});
- for(const file of fs.readdirSync(dir).filter(f=>f.endsWith('.json'))){try{const j=JSON.parse(fs.readFileSync(path.join(dir,file),'utf8'));if(!['succeeded','failed','cancelled','interrupted'].includes(j.status)){j.status='interrupted';j.finishedAt=new Date().toISOString();save(j);}records.set(j.id,j);}catch{}}
+ for(const file of fs.readdirSync(dir).filter(f=>f.endsWith('.json'))){try{const j=JSON.parse(fs.readFileSync(path.join(dir,file),'utf8'));if(!['succeeded','failed','cancelled','interrupted'].includes(j.status)){
+  fs.copyFileSync(path.join(dir,file),path.join(dir,file+'.backup.'+crypto.randomUUID()),fs.constants.COPYFILE_EXCL);
+  j.recovery={status:'unknown',originalStatus:j.status,originalPhase:j.phase,requestedStop:j.requestedStop||(['stopping','pausing'].includes(j.phase)?j.phase:null),processReleased:false,reasonCode:'host_restarted_during_work'};
+  const leaseId='job:'+j.id;if(leases.state(leaseId))leases.reconcile({leaseId,controllerId:j.id,processReleased:false,evidence:j.recovery});
+  j.status='interrupted';j.reason='native_recovery_unconfirmed';j.needsUser=true;j.finishedAt=new Date().toISOString();save(j);
+ }records.set(j.id,j);}catch{}}
  for(const job of records.values())learning.recover(job);
  // 旧运行没有执行进程，不能继续显示运行中。
  const runsDir=path.join(cwd,'runs');if(fs.existsSync(runsDir))for(const id of fs.readdirSync(runsDir)){try{const file=path.join(runsDir,id,'meta.json');const m=JSON.parse(fs.readFileSync(file,'utf8'));if(!m.finishedAt){writeJson(file,{...m,status:'interrupted',finishedAt:new Date().toISOString()});}}catch{}}
@@ -82,6 +88,7 @@ export function createJobs({cwd=process.cwd(),createAgent=createChat,leases=crea
   if(retryRunId){const originalInputs=prepareRetry(cwd,retryRunId).attachments||[];if(attachments.length&&JSON.stringify(attachments)!==JSON.stringify(originalInputs))throw new Error('继续任务不能替换原附件');attachments=originalInputs;}
   const old=[...records.values()].find(j=>j.requestId===requestId);
   if(old){if(JSON.stringify((old.attachments||[]).map(a=>a.id))!==JSON.stringify(attachments))throw new Error('请求标识已用于不同附件');if(old.message!==message||old.retryRunId!==retryRunId||old.sourceJobId!==sourceJobId)throw new Error('请求标识已用于其他工作');return old;}
+  if([...records.values()].some(j=>j.recovery?.processReleased===false))throw Object.assign(new Error('旧工作执行状态尚未核实，请先对账原调用'),{code:'recovery_required'});
   if(maintenance)throw new Error('经验正在恢复或维护，请稍后提交工作');
   if(amending&&amending.requestId!==requestId)throw new Error('正在纠正原任务，请等待完成');
   if(sourceJobId&&!records.has(sourceJobId))throw new Error('原工作不存在');
@@ -124,7 +131,7 @@ export function createJobs({cwd=process.cwd(),createAgent=createChat,leases=crea
     const agent=createAgent({cwd});
     return await agent.handle(j.message,emit,{signal:controller.signal,jobId:j.id,requestId:j.requestId,retryRunId,sourceJobId,policy:j.policy,deadline:j.deadline,attachments:j.attachments});
    }catch(error){
-    if(error?.stopUnconfirmed===true)leases.reconcile({leaseId:lease.leaseId,controllerId:j.id,processReleased:false,evidence:{reasonCode:'native_stop_unconfirmed'}});
+    if(error?.stopUnconfirmed===true||error?.executionUnknown===true){j.recovery={status:'unknown',processReleased:false,reasonCode:error.stopUnconfirmed?'native_stop_unconfirmed':'native_execution_unknown'};leases.reconcile({leaseId:lease.leaseId,controllerId:j.id,processReleased:false,evidence:j.recovery});}
     throw error;
    }finally{
     releaseLease({reason:'job_finished'});
@@ -142,6 +149,8 @@ export function createJobs({cwd=process.cwd(),createAgent=createChat,leases=crea
     if(expired())abort('budget_exceeded');
     if(error?.stopUnconfirmed===true){
      j.status='interrupted';j.reason='native_stop_unconfirmed';event(j,{type:'error',text:'无法确认 Hermes 回合停止，请到 Hermes 中核查。'});
+    }else if(error?.executionUnknown===true){
+     j.status='interrupted';j.reason='native_execution_unknown';event(j,{type:'error',text:'Hermes 连接已中断，原回合执行状态需要核查。'});
     }else if(controller.signal.aborted){
      j.status=j.reason==='budget_exceeded'?'failed':'cancelled';
      if(j.reason==='budget_exceeded')event(j,{type:'error',text:'整项工作超时，已停止执行',reason:j.reason});
@@ -151,7 +160,7 @@ export function createJobs({cwd=process.cwd(),createAgent=createChat,leases=crea
    }finally{
     clearTimeout(timer);
     if(j.status==='failed'&&!controller.signal.aborted)j.reason=j.failure?.category||'unknown';
-    const needsUser=j.reason==='native_stop_unconfirmed'||(j.status==='failed'&&['balance','auth'].includes(j.reason));
+    const needsUser=['native_stop_unconfirmed','native_execution_unknown'].includes(j.reason)||(j.status==='failed'&&['balance','auth'].includes(j.reason));
     event(j,{type:'phase',phase:j.status,needsUser,reason:j.reason});
     j.finishedAt=new Date().toISOString();
     event(j,{type:'job_end',status:j.status,reason:j.reason});
@@ -164,6 +173,18 @@ export function createJobs({cwd=process.cwd(),createAgent=createChat,leases=crea
    }
   })();
   promises.set(j.id,done);return j;
+ },
+ async reconcileNativeWork(id,reconcile=jobId=>inspectFrozenNativeWork({cwd,jobId})){
+  const job=records.get(id);if(!job)throw Object.assign(new Error('工作不存在'),{statusCode:404,code:'job_not_found'});
+  if(active===id)throw Object.assign(new Error('当前工作仍在执行'),{statusCode:409,code:'job_running'});
+  const result=await reconcile(id);
+  if(result?.jobId!==id||(result.requestId!==undefined&&result.requestId!==job.requestId)||!['unknown','started','terminal'].includes(result.status))throw new Error('无效的原生对账回执');
+  const confirmed=result.status==='terminal'&&result.processReleased===true&&result.proof?.status==='terminal'&&typeof result.proof.outcome==='string'&&Boolean(result.proof.outcome);
+  job.recovery={...job.recovery,...structuredClone(result),processReleased:confirmed,inspectedAt:new Date().toISOString()};
+  job.needsUser=!confirmed;save(job);
+  const leaseId='job:'+id;
+  if(leases.state(leaseId))leases.reconcile({leaseId,controllerId:id,processReleased:confirmed,evidence:job.recovery});
+  return {...structuredClone(result),processReleased:confirmed};
  },
  get:id=>records.get(id),events:(id,after=0)=>(records.get(id)?.events||[]).filter(e=>e.eventId>after),list:()=>[...records.values()].sort((a,b)=>a.startedAt.localeCompare(b.startedAt)),active:()=>active,
  async amend(id,{message,requestId}={}){

@@ -8,6 +8,8 @@ import {renderTaskPrompt} from './contract.mjs';
 import {redactDiagnostics} from './diagnostics.mjs';
 import {createExecutionLeases} from './execution-leases.mjs';
 import {createControllerBudget} from './agent-budget.mjs';
+import {inspectSnapshotRuntime} from './agents/probe.mjs';
+import {inspectTaskWorkspace,reconcileConnectionWork,backupDispatchMetadata} from './dispatch-recovery.mjs';
 
 const TERMINAL_STATUSES = new Set(['succeeded', 'failed', 'cancelled', 'execution_unknown']);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -40,6 +42,8 @@ function publicTask(task) {
     terminal: task.terminal ? structuredClone(task.terminal) : null,
     budget: task.budget ? structuredClone(task.budget) : null,
     pendingRequests: Object.values(task.pendingRequests ?? {}).map(value => structuredClone(value)),
+    pendingRequestsTrusted: task.pendingRequestsTrusted !== false,
+    recovery: task.recovery ? structuredClone(task.recovery) : null,
     eventCursor: task.eventCursor,
     eventGap: task.eventGap,
   };
@@ -106,6 +110,8 @@ export function createDispatcher({
   leases = createExecutionLeases({cwd}),
   env = process.env,
   now = () => Date.now(),
+  queryExisting,
+  inspectRuntime = (snapshot,options={}) => inspectSnapshotRuntime(snapshot,{drivers,cwd:options.cwd??cwd}),
 } = {}) {
   const handles = new Map();
   const active = new Map();
@@ -164,7 +170,10 @@ export function createDispatcher({
     return true;
   }
 
-  for (const task of dispatchStore.list()) {
+  const recoveredTasks=dispatchStore.list();
+  if(recoveredTasks.some(task=>task.attempt && !['succeeded','failed','cancelled'].includes(task.status)))
+    backupDispatchMetadata(cwd);
+  for (const task of recoveredTasks) {
     if (!task.budget) continue;
     if (task.attempt && !TERMINAL_STATUSES.has(task.status) &&
       !['failed', 'cancelled', 'execution_unknown'].includes(task.status)) {
@@ -181,6 +190,22 @@ export function createDispatcher({
     } else if (TERMINAL_STATUSES.has(task.status) &&
       ['reserved', 'active'].includes(task.budget.status)) {
       dispatchStore.updateTask(task.taskId, chargeInterruptedBudget);
+    }
+    if(task.attempt && !['succeeded','failed','cancelled'].includes(task.status)) {
+      const leaseId=`dispatch:${task.taskId}`;
+      if(!leases.state(leaseId))leases.acquire({leaseId,projectId:task.cwd,
+        controllerId:task.controllerWorkId,mode:'write',allowedPaths:task.allowedPaths});
+      leases.reconcile({leaseId,controllerId:task.controllerWorkId,processReleased:false,
+        evidence:{reasonCode:'host_restarted_during_attempt'}});
+      const budget=controllerBudget(task.controllerWorkId);
+      for(const reservation of Object.values(budget.state().reservations)) {
+        if(reservation.callId===`dispatch:${task.taskId}` && reservation.status==='reserved')
+          budget.chargeUnknown(reservation.reservationId);
+      }
+    }
+    for(const response of dispatchStore.listResponses?.(task.taskId) || []) {
+      if(['intent','sent'].includes(response.status))dispatchStore.acknowledgeResponse(task.taskId,response.responseId,
+        {accepted:null,status:'unknown',reasonCode:'response_receipt_lost_after_restart'});
     }
   }
 
@@ -245,6 +270,11 @@ export function createDispatcher({
     }
     let lease, budget, reservation;
     try {
+      const workspace=inspectTaskWorkspace(initial);
+      if(!workspace.matches)throw dispatchError(workspace.reasonCode,'Frozen workspace is unavailable or changed');
+      const runtime=await inspectRuntime(initial.snapshot,{cwd:initial.cwd});
+      if(!runtime.matches)throw dispatchError(runtime.reasonCode,'Frozen connection program changed or is unverified');
+      if(closed || dispatchStore.get(taskId)?.status!=='queued')return;
       lease = await leases.acquireAsync({
         leaseId: `dispatch:${taskId}`,
         projectId: initial.cwd,
@@ -304,6 +334,7 @@ export function createDispatcher({
       if (budgetExpired || !currentTask || closed ||
         TERMINAL_STATUSES.has(currentTask.status)) return;
       budgetExpired = true;
+      polling = false;
       const error = Object.assign(new Error('Task budget expired'), {
         code: 'task_budget_exhausted',
       });
@@ -406,13 +437,20 @@ export function createDispatcher({
       };
       if (status === 'waiting_user') {
         await readInto(taskId, driver, handle);
-        dispatchStore.updateTask(taskId, task => {
+        const waiting = finishIfOpen(taskId, task => {
           task.status = 'waiting_user';
           task.reasonCode = terminal?.reasonCode ?? null;
           task.terminal = structuredClone(terminal);
           task.binding = binding;
           task.attempt.status = 'waiting_user';
         });
+        if(!waiting) {
+          polling=false;
+          clearTimeout(budgetTimer);
+          if(pollPromise)await pollPromise.catch(()=>{});
+          await closeTaskHandle(taskId,driver,handle,{reasonCode:'late_waiting_result'});
+          return;
+        }
         handles.set(`${taskId}:continuation`, driver.continue(handle, result));
         return;
       } else {
@@ -496,14 +534,55 @@ export function createDispatcher({
       if (closed) throw dispatchError('service_closed', 'Dispatch service is closed');
       const authOwner = ownerId(authContext);
       const input = createDispatchInput(rawInput);
+      const existing=dispatchStore.getExistingBatch({ownerId:authOwner,input});
+      if(existing){enqueue(existing);return existing;}
       const snapshots = input.tasks.map(task =>
-        registry.freezeConnection(task.connectionId, task.revision, {role: task.role}));
+        registry.freezeConnection(task.connectionId, task.revision, {role: task.role,cwd:input.workspaceRoot}));
       const receipt = dispatchStore.beginBatch({ownerId: authOwner, input, snapshots});
       enqueue(receipt);
       return receipt;
     },
     get(authContext, taskId) {
       return publicTask(ownedTask(authContext, taskId));
+    },
+    async reconcile(authContext,taskId) {
+      const task=ownedTask(authContext,taskId);
+      if(active.has(taskId)||handles.has(taskId))return {taskId,status:'unknown',processReleased:false,reasonCode:'task_still_owned'};
+      let inspect=queryExisting;
+      if(!inspect)try {
+        const driver=drivers.resolveDriver(task.snapshot.driverId);
+        if(typeof driver.inspectExisting==='function')inspect=request=>driver.inspectExisting(request);
+      } catch {}
+
+      const result=await reconcileConnectionWork(task,{cwd:task.cwd,drivers,queryExisting:inspect,inspectRuntime});
+      const current=ownedTask(authContext,taskId);
+      if(current.attempt?.attemptId!==task.attempt?.attemptId ||
+        JSON.stringify(current.binding)!==JSON.stringify(task.binding))
+        return {taskId,status:'unknown',processReleased:false,reasonCode:'recovery_binding_changed_during_query'};
+      if(current.eventCursor!==task.eventCursor)
+        return {taskId,status:'unknown',processReleased:false,reasonCode:'recovery_events_changed_during_query'};
+      backupDispatchMetadata(cwd);
+      const terminal=['succeeded','failed','cancelled'].includes(result.status);
+      const safeRelease=(terminal || result.status==='queued'&&!task.attempt) && result.processReleased;
+      dispatchStore.updateTask(taskId,stored=>{
+        if(stored.eventCursor!==task.eventCursor || stored.attempt?.attemptId!==task.attempt?.attemptId)
+          throw dispatchError('stale_snapshot','Task changed during recovery inspection');
+        stored.recovery={status:result.status,reasonCode:result.reasonCode,processReleased:result.processReleased,
+          inspectedAt:new Date(now()).toISOString()};
+        if(terminal){stored.status=result.status;stored.reasonCode='recovered_original_call';
+          stored.finishedAt ||= new Date(now()).toISOString();}
+      });
+      if(result.complete && result.attemptId)dispatchStore.reconcilePendingRequests(taskId,{
+        attemptId:result.attemptId,binding:result.binding,pendingRequests:result.pendingRequests,complete:true,expectedEventCursor:task.eventCursor,
+        evidence:{authoritative:true,readOnly:true}});
+      for(const response of result.responses || []) {
+        dispatchStore.reconcileResponse(taskId,response.responseId,{...response,
+          attemptId:result.attemptId,binding:result.binding,evidence:{authoritative:true,readOnly:true}});
+      }
+      const leaseId=`dispatch:${taskId}`;
+      if(leases.state(leaseId))leases.reconcile({leaseId,controllerId:task.controllerWorkId,
+        processReleased:safeRelease,evidence:{reasonCode:result.reasonCode}});
+      return {taskId,status:result.status,processReleased:safeRelease,reasonCode:result.reasonCode};
     },
     async wait(authContext, taskId, {cursor = 0, timeoutMs = 0} = {}) {
       ownedTask(authContext, taskId);
@@ -580,7 +659,7 @@ export function createDispatcher({
       if (!handle) {
         const ack = {
           accepted: false,
-          status: 'failed',
+          status: 'unknown',
           reasonCode: 'active_driver_unavailable',
         };
         const storedAck = dispatchStore.acknowledgeResponse(
@@ -598,6 +677,7 @@ export function createDispatcher({
         const driver = drivers.resolveDriver(task.snapshot.driverId);
         const receipt = await driver.respond(handle, {
           taskId: task.taskId,
+          responseId: response.responseId,
           attemptId: response.attemptId,
           sessionId: nativeSessionId,
           threadId: nativeSessionId,
@@ -687,7 +767,8 @@ export function createDispatcher({
           acknowledgedAt: storedAck.acknowledgedAt,
         };
       } catch (error) {
-        const ack = {accepted: false, status: 'failed', reasonCode: reasonCode(error)};
+        const definitive=['invalid_response','stale_response','capability_missing'].includes(error?.code);
+        const ack = {accepted: definitive?false:null, status: definitive?'failed':'unknown', reasonCode: reasonCode(error)};
         dispatchStore.acknowledgeResponse(task.taskId, response.responseId, ack);
         throw error;
       }

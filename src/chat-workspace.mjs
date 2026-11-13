@@ -46,3 +46,15 @@ export async function pickWorkspace(initialPath,{spawnProcess=spawn}={}) {
     });
   });}finally{picking=false;}
 }
+
+/** Validate a host-frozen selection before a native bridge can submit anything. */
+export function assertWorkspaceBinding(cwd,binding) {
+  const current=workspaceState(cwd).selectedPath;
+  const expected=binding?.selectedPath;
+  const same=(a,b)=>process.platform==='win32'&&typeof a==='string'&&typeof b==='string'?a.toLowerCase()===b.toLowerCase():a===b;
+  if(!(expected===null||typeof expected==='string')||!same(current,expected))throw new Error('Native workspace selection changed');
+  if(expected!==null){
+    if(!path.isAbsolute(expected)||!same(fs.realpathSync.native(expected),expected)||!fs.statSync(expected).isDirectory())throw new Error('Native workspace identity changed');
+  }
+  return expected;
+}

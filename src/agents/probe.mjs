@@ -5,6 +5,7 @@ import {spawnManaged} from '../process.mjs';
 import {redactDiagnostics} from '../diagnostics.mjs';
 import {writeJson} from '../store.mjs';
 import {validateConnection} from './connection-contract.mjs';
+import {createDriverRegistry} from './driver-registry.mjs';
 
 const DEFAULT_STEP_TIMEOUT_MS=5000;
 const DEFAULT_BUDGET_MS=15000;
@@ -95,31 +96,68 @@ function stable(value) {
 function hash(value) {
   return createHash('sha256').update(typeof value==='string'?value:JSON.stringify(stable(value))).digest('hex');
 }
+function resolveExecutable(executable,cwd,env=process.env) {
+  if(path.isAbsolute(executable)||/[\\/]/.test(executable))return path.resolve(cwd,executable);
+  const extensions=process.platform==='win32'
+    ? ['',...(env.PATHEXT??'.COM;.EXE;.BAT;.CMD').split(';').map(value=>value.toLowerCase())]:[''];
+  for(const directory of (env.PATH??'').split(path.delimiter))for(const extension of extensions) {
+    const candidate=path.resolve(cwd,directory,executable+extension);
+    try{if(fs.statSync(candidate).isFile())return candidate;}catch{}
+  }
+  return path.resolve(cwd,executable);
+}
 function fileFingerprint(file) {
   try {
-    const canonical=fs.realpathSync(file);
-    const stat=fs.statSync(canonical);
-    if(!stat.isFile()) return {path:canonical,type:'not_file'};
-    const result={path:canonical,size:stat.size,mtimeMs:stat.mtimeMs};
-    if(stat.size<=16*1024*1024) result.sha256=createHash('sha256').update(fs.readFileSync(canonical)).digest('hex');
-    return result;
+    const canonical=fs.realpathSync(file),stat=fs.statSync(canonical);
+    if(!stat.isFile())return {path:canonical,type:'not_file'};
+    const digest=createHash('sha256'),buffer=Buffer.allocUnsafe(64*1024);
+    const fd=fs.openSync(canonical,'r');
+    try {for(let count;(count=fs.readSync(fd,buffer,0,buffer.length,null))>0;)digest.update(buffer.subarray(0,count));}
+    finally{fs.closeSync(fd);}
+    return {path:process.platform==='win32'?canonical.toLowerCase():canonical,size:stat.size,sha256:digest.digest('hex')};
   } catch {return null;}
 }
-function descriptorFingerprint(descriptor) {
+export function captureConnectionRuntime(descriptor,{drivers=createDriverRegistry(),cwd=process.cwd()}={}) {
+  let driverVersion=null,driverKnown=true;
+  try {driverVersion=drivers.resolveDriver(descriptor.driverId).driverVersion??null;}
+  catch {driverKnown=false;}
   const files=[];
+  let executableKnown=true;
   if(descriptor.transport==='stdio') {
-    for(const candidate of [descriptor.launch.executable,...descriptor.launch.args.filter(arg=>!arg.startsWith('-'))]) {
+    const executable=resolveExecutable(descriptor.launch.executable,cwd);
+    const main=fileFingerprint(executable);
+    executableKnown=Boolean(main&&main.type!=='not_file');
+    files.push(main??{path:executable,type:'missing'});
+    for(const argument of descriptor.launch.args)if(!argument.startsWith('-')) {
+      const candidate=path.resolve(cwd,argument);
       const fingerprint=fileFingerprint(candidate);
-      if(fingerprint) files.push(fingerprint);
+      // Missing file arguments remain part of the binding, so creation later
+      // cannot silently replace the original runtime with another program.
+      files.push(fingerprint??{argument,type:'not_a_file'});
     }
   }
+  const description={driverId:descriptor.driverId,driverVersion,transport:descriptor.transport,
+    launch:descriptor.launch??null,endpoint:descriptor.endpoint??null,
+    profileRef:descriptor.profileRef??null,credentialRef:descriptor.credentialRef??null};
+  return {schemaVersion:1,fingerprint:hash({description,files}),driverVersion,
+    verifiable:driverKnown&&executableKnown};
+}
+export function inspectSnapshotRuntime(snapshot,{drivers=createDriverRegistry(),cwd=process.cwd()}={}) {
+  if(!snapshot?.runtimeBinding||snapshot.runtimeBinding.schemaVersion!==1)
+    return {matches:false,reasonCode:'snapshot_runtime_unknown',fingerprint:null};
+  try {
+    const current=captureConnectionRuntime(snapshot.connection,{drivers,cwd});
+    if(!current.verifiable||snapshot.runtimeBinding.verifiable===false)
+      return {matches:false,reasonCode:'snapshot_runtime_unavailable',fingerprint:current.fingerprint};
+    const matches=current.fingerprint===snapshot.runtimeBinding.fingerprint&&
+      current.driverVersion===snapshot.runtimeBinding.driverVersion;
+    return {matches,reasonCode:matches?null:'connection_runtime_changed',fingerprint:current.fingerprint};
+  } catch {return {matches:false,reasonCode:'snapshot_runtime_unavailable',fingerprint:null};}
+}
+function descriptorFingerprint(descriptor,{drivers=createDriverRegistry(),cwd=process.cwd()}={}) {
   const description={...descriptor};
-  delete description.capabilities;
-  delete description.probeEvidence;
-  delete description.createdAt;
-  delete description.updatedAt;
-  delete description.deletedAt;
-  return hash({description,files});
+  for(const field of ['capabilities','probeEvidence','createdAt','updatedAt','deletedAt'])delete description[field];
+  return hash({description,runtime:captureConnectionRuntime(descriptor,{drivers,cwd})});
 }
 function bounded(text,maxBytes) {
   const value=String(text??'');
@@ -250,6 +288,7 @@ async function runHttpProbe(plan,{signal,timeoutMs,maxOutputBytes}) {
 function reportBase(plan,now) {
   return {probeId:plan.probeId,connectionId:plan.connectionId,descriptorRevision:plan.descriptorRevision,
     descriptorFingerprint:plan.descriptorFingerprint,driverId:plan.driverId,driverVersion:plan.driverVersion,
+    runtimeBinding:structuredClone(plan.runtimeBinding),
     status:'unknown',protocol:null,protocolVersion:null,agentInfo:null,authMethods:[],capabilities:{},
     evidence:[],reasonCode:null,evidenceLevel:'declared',checkedAt:new Date(now).toISOString(),
     agentCallCount:0,installCount:0,processReleased:true};
@@ -266,7 +305,7 @@ function failureReport(report,result) {
   return null;
 }
 
-export function planProbe(descriptor,{owner=randomUUID()}={}) {
+export function planProbe(descriptor,{owner=randomUUID(),cwd=process.cwd(),drivers=createDriverRegistry()}={}) {
   if(!descriptor||typeof descriptor!=='object'||Array.isArray(descriptor))
     throw probeError('invalid_probe','Descriptor must be an object');
   if(!descriptor.id||!Number.isSafeInteger(descriptor.revision))
@@ -289,11 +328,12 @@ export function planProbe(descriptor,{owner=randomUUID()}={}) {
       :{endpoint:descriptor.endpoint}),
     ...(descriptor.profileRef!==undefined?{profileRef:descriptor.profileRef}:{}),
     ...(descriptor.credentialRef!==undefined?{credentialRef:descriptor.credentialRef}:{})};
-  const fingerprint=descriptorFingerprint(fingerprintInput);
+  const runtimeBinding=captureConnectionRuntime(fingerprintInput,{drivers,cwd});
+  const fingerprint=descriptorFingerprint(fingerprintInput,{drivers,cwd});
   const probeId=hash({connectionId:descriptor.id,revision:descriptor.revision,fingerprint,owner}).slice(0,32);
   return {schemaVersion:1,probeId,owner,connectionId:descriptor.id,descriptorRevision:descriptor.revision,
     descriptorFingerprint:fingerprint,driverId:descriptor.driverId,driverVersion:descriptor.driverVersion??null,
-    fingerprintInput,
+    fingerprintInput,runtimeBinding,runtimeCwd:path.resolve(cwd),
     transport:descriptor.transport,steps,agentCall:false,budgetMs:DEFAULT_BUDGET_MS,
     stepTimeoutMs:DEFAULT_STEP_TIMEOUT_MS,maxOutputBytes:DEFAULT_MAX_OUTPUT_BYTES,maxConcurrency:MAX_CONCURRENCY,
     ...(descriptor.transport==='stdio'?{launch:{executable:descriptor.launch.executable,args:[...descriptor.launch.args],
@@ -384,33 +424,62 @@ export async function cancelProbe(plan,{cwd=process.cwd(),owner=plan.owner}={}) 
     evidence:active?'cancellation_forwarded':'active_probe_not_found'};
 }
 
-export function createProbeCache({cwd=process.cwd(),now=()=>Date.now()}={}) {
+export function createProbeCache({cwd=process.cwd(),now=()=>Date.now(),drivers=createDriverRegistry()}={}) {
   const entries=new Map();
-  const keyFor=entry=>entry.connectionId;
+  const cacheFile=connectionId=>path.join(stateDirectory(cwd),hash(String(connectionId))+'.cache.json');
+  function load(connectionId) {
+    try {
+      const entry=JSON.parse(fs.readFileSync(cacheFile(connectionId),'utf8'));
+      if(entry.schemaVersion!==1||entry.connectionId!==connectionId||
+        !Number.isSafeInteger(entry.descriptorRevision)||!Number.isFinite(entry.savedAt)||
+        typeof entry.descriptorFingerprint!=='string'||!entry.report||
+        entry.report.connectionId!==connectionId||entry.report.descriptorRevision!==entry.descriptorRevision||
+        entry.report.descriptorFingerprint!==entry.descriptorFingerprint||
+        ['queued','probing','cancelling'].includes(entry.report.status))return null;
+      return entry;
+    } catch{return null;}
+  }
   return {
     get(plan) {
-      const entry=entries.get(keyFor(plan));
-      if(!entry) return null;
-      if(entry.descriptorFingerprint!==plan.descriptorFingerprint) return null;
+      const entry=load(plan.connectionId);
+      if(!entry||entry.descriptorFingerprint!==plan.descriptorFingerprint)return null;
       let currentFingerprint;
-      try {currentFingerprint=descriptorFingerprint(plan.fingerprintInput);}
+      try {currentFingerprint=descriptorFingerprint(plan.fingerprintInput,{drivers,cwd:plan.runtimeCwd??cwd});}
       catch {return null;}
-      if(entry.descriptorFingerprint!==currentFingerprint) return null;
-      if(plan.transport==='http'&&now()-entry.savedAt>REMOTE_CACHE_TTL_MS) return null;
+      if(entry.descriptorFingerprint!==currentFingerprint)return null;
+      if(plan.transport==='http'&&(now()<entry.savedAt||now()-entry.savedAt>REMOTE_CACHE_TTL_MS))return null;
       return structuredClone(entry.report);
     },
     put(plan,report) {
-      const key=keyFor(plan),previous=entries.get(key);
+      const key=plan.connectionId,previous=load(key);
       for(const field of ['probeId','connectionId','descriptorRevision','descriptorFingerprint'])
-        if(report?.[field]!==plan[field]) throw probeError('invalid_probe_result',`Probe result ${field} does not match plan`);
+        if(report?.[field]!==plan[field])throw probeError('invalid_probe_result',`Probe result ${field} does not match plan`);
       if(previous&&previous.descriptorRevision>plan.descriptorRevision)
         throw probeError('stale_probe_result','Probe result revision is older than cached revision');
-      entries.set(key,{descriptorRevision:plan.descriptorRevision,descriptorFingerprint:plan.descriptorFingerprint,
-        savedAt:now(),report:structuredClone(report)});
+      if(['queued','probing','cancelling'].includes(report.status))
+        throw probeError('invalid_probe_result','Only completed probe evidence can be cached');
+      const checkedAt=Date.parse(report.checkedAt);
+      const entry={schemaVersion:1,connectionId:key,descriptorRevision:plan.descriptorRevision,
+        descriptorFingerprint:plan.descriptorFingerprint,
+        savedAt:Number.isFinite(checkedAt)?Math.min(now(),checkedAt):now(),
+        report:{...structuredClone(report),runtimeBinding:structuredClone(report.runtimeBinding??plan.runtimeBinding)}};
+      atomicWriteJson(cacheFile(key),entry);
+      entries.set(key,entry);
     },
     clear(connectionId) {
-      if(connectionId===undefined) entries.clear();
-      else entries.delete(connectionId);
+      if(connectionId===undefined) {
+        entries.clear();
+        try {for(const name of fs.readdirSync(stateDirectory(cwd)))if(/^[a-f0-9]{64}\.cache\.json$/.test(name))
+          fs.unlinkSync(path.join(stateDirectory(cwd),name));}catch(error){if(error.code!=='ENOENT')throw error;}
+      } else {
+        entries.delete(connectionId);
+        try{fs.unlinkSync(cacheFile(connectionId));}catch(error){if(error.code!=='ENOENT')throw error;}
+      }
     },
   };
+}
+/** Read and validate persisted evidence only. No probe, Agent or business call is started. */
+export function resumeProbeCache(fingerprint,{cwd=process.cwd(),plan,now=()=>Date.now(),drivers=createDriverRegistry()}={}) {
+  if(!plan||plan.descriptorFingerprint!==fingerprint)return null;
+  return createProbeCache({cwd,now,drivers}).get(plan);
 }
