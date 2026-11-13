@@ -72,6 +72,50 @@ test('客户端保存同名及新品牌连接只新增数据，重建store后仍
   assert.deepEqual(fs.readdirSync(cwd),['.agis']);
 });
 
+test('创建和编辑连接与探测证据在同一事务写入，非法证据不留下半成品',t=>{
+  const cwd=workspace(t),store=createConnectionStore({cwd});
+  const created=store.createConnectionWithProbe(input(),{status:'handshake_ok',descriptorFingerprint:'a'.repeat(64)});
+  assert.equal(created.revision,1);
+  assert.equal(created.probeEvidence.status,'handshake_ok');
+  const edited=store.updateConnectionWithProbe(created.id,1,{displayName:'同一事务编辑'},
+    {status:'handshake_ok',descriptorFingerprint:'b'.repeat(64)});
+  assert.equal(edited.revision,2);
+  assert.equal(edited.displayName,'同一事务编辑');
+  assert.equal(edited.probeEvidence.descriptorFingerprint,'b'.repeat(64));
+  assert.throws(()=>store.createConnectionWithProbe(input({displayName:'不应写入'}),null),code('invalid_probe'));
+  assert.equal(store.listConnections().length,1);
+});
+
+test('编辑时省略launch.envRefs保留现有引用，显式空对象才清除',t=>{
+  const store=createConnectionStore({cwd:workspace(t)});
+  const created=store.createConnection(input({launch:{executable:process.execPath,args:[],
+    envRefs:{TOKEN:'env:AGENT_TOKEN'}}}));
+  const preserved=store.updateConnection(created.id,1,{launch:{executable:process.execPath,args:['--stdio']}});
+  assert.deepEqual(preserved.launch.envRefs,{TOKEN:'env:AGENT_TOKEN'});
+  const cleared=store.updateConnection(created.id,2,{launch:{executable:process.execPath,args:[],envRefs:{}}});
+  assert.deepEqual(cleared.launch.envRefs,{});
+});
+
+test('附带探测证据时省略launch.envRefs也保留现有引用',t=>{
+  const store=createConnectionStore({cwd:workspace(t)});
+  const created=store.createConnection(input({launch:{executable:process.execPath,args:[],
+    envRefs:{TOKEN:'env:AGENT_TOKEN'}}}));
+  const evidence={status:'handshake_ok',descriptorFingerprint:'a'.repeat(64)};
+  const preserved=store.updateConnectionWithProbe(created.id,1,
+    {launch:{executable:process.execPath,args:['--stdio']}},evidence);
+  assert.deepEqual(preserved.launch.envRefs,{TOKEN:'env:AGENT_TOKEN'});
+  assert.deepEqual(preserved.probeEvidence,evidence);
+});
+
+test('单独绑定探测证据时按原修订保存证据',t=>{
+  const store=createConnectionStore({cwd:workspace(t)});
+  const created=store.createConnection(input());
+  const evidence={status:'handshake_ok',descriptorFingerprint:'a'.repeat(64)};
+  const updated=store.attachProbeEvidence(created.id,1,evidence);
+  assert.equal(updated.revision,2);
+  assert.deepEqual(updated.probeEvidence,evidence);
+});
+
 test('多个store实例的乐观并发保护保留新修订，授权修改递增revision',t=>{
   const cwd=workspace(t), a=createConnectionStore({cwd}), b=createConnectionStore({cwd});
   const created=a.createConnection(input());

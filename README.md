@@ -1,8 +1,8 @@
 # AGIS —— Agent Guild Intelligence System
 
-> 当前后续开发入口：[客户端添加 Agent、自动检测与通用调用计划](docs/superpowers/plans/2026-11-13-agent-connections.md)、[设计补充](docs/superpowers/specs/2026-11-13-agent-connections-design.md)、[任务状态](TODO.md)、[10Router运行模式分析](docs/reviews/2026-11-13-10router-runtime-analysis.md)。连接契约、存储、静态发现、无模型探测、通用 ACP、Codex app-server、Claude 结构化 CLI fake 驱动、动态目录/冻结快照及可信连接管理与探测 HTTP API 已通过本地组件验证；客户端入口和真实 Agent 闭环尚未完成；下文描述现有工作台基线。
+> 当前后续开发入口：[客户端添加 Agent、自动检测与通用调用计划](docs/superpowers/plans/2026-11-13-agent-connections.md)、[设计补充](docs/superpowers/specs/2026-11-13-agent-connections-design.md)、[任务状态](TODO.md)、[10Router运行模式分析](docs/reviews/2026-11-13-10router-runtime-analysis.md)。连接契约、存储、静态发现、无模型探测、通用 ACP、Codex app-server、Claude 结构化 CLI fake 驱动、动态目录/冻结快照、可信连接 HTTP API 及客户端管理入口已通过本地组件、Chromium 和 WebView2 fake Agent 验证；真实 Agent 业务调用与原会话闭环尚未完成；下文描述现有工作台基线。
 
-连接目录只返回 Agent 的公开能力、授权角色和证据状态，不返回原始启动环境或凭证引用。协议由驱动注册表解析，同协议的新 Agent 只需新增连接数据；任务快照固定 connectionId、revision、Driver 版本、连接契约和指纹。模型网关与 MCP 工具服务保留分类，不会因存在接口而获得 execute/verify。连接管理 HTTP API 已支持修订校验、保存前元数据探测和取消回执；当前仍只有本地 fake 与组件测试证据，真实客户端添加、连接握手、业务调用和桌面验收归 T-210 至 T-219。
+连接目录只返回 Agent 的公开能力、授权角色和证据状态，不返回原始启动环境或凭证引用。协议由驱动注册表解析，同协议的新 Agent 只需新增连接数据；任务快照固定 connectionId、revision、Driver 版本、连接契约和指纹。模型网关与 MCP 工具服务保留分类，不会因存在接口而获得 execute/verify。客户端现可发现、手动输入命令或 URL、导入声明式连接描述，并在保存前完成元数据探测；编辑、禁用、删除和重启读取均使用持久连接档案。当前证据使用本地 fake Agent，真实连接握手、业务调用和原会话闭环归 T-211 至 T-219。
 
 当前整合版提供“项目与目标”页面：注册本机 Git 项目，生成阶段计划，核对范围、预算和验收后明确批准并启动。默认最多两个项目、两个 Agent 外层调用并发；同项目写入串行，交付后可预览并明确采用成果。原聊天与任务入口保留。阶段余额接力只使用目标选定的执行器及冻结规则，详见 [Agent 接力](docs/model-relay.md)。
 

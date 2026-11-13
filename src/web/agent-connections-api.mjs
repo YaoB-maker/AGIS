@@ -71,6 +71,20 @@ function descriptorFromProbe(descriptor) {
     throw apiError('invalid_probe', '探测必须包含连接描述', 400);
   return descriptor;
 }
+function mergeStoredEnvRefs(descriptor, existing) {
+  if (!existing || descriptor?.transport !== 'stdio' || !descriptor.launch) return descriptor;
+  if (Object.hasOwn(descriptor.launch, 'envRefs')) return descriptor;
+  if (!Object.keys(existing.launch?.envRefs ?? {}).length) return descriptor;
+  return {
+    ...descriptor,
+    launch: {...descriptor.launch, envRefs: structuredClone(existing.launch.envRefs)},
+  };
+}
+function storedDescriptor(store, id) {
+  if (typeof id !== 'string') return null;
+  try {return store.getConnection(id);}
+  catch {return null;}
+}
 function saveProbeRecord(cwd, probe) {
   const file = path.join(path.resolve(cwd), '.agis', 'agent-connections', 'probes', `${probe.probeId}.api.json`);
   fs.mkdirSync(path.dirname(file), {recursive: true});
@@ -100,7 +114,32 @@ function readConnectionList(store, includeDeleted) {
     .map(entry => publicConnection(entry, {includeDeleted}))
     .filter(Boolean);
 }
-
+function probeEvidenceForSave(body, record, plan) {
+  const descriptor = descriptorFromProbe(body?.connection);
+  if (!body?.probeId && !body?.descriptorFingerprint) {
+    return {descriptor, probeEvidence: null};
+  }
+  if (typeof body.probeId !== 'string' || !PROBE_ID.test(body.probeId) ||
+    typeof body.descriptorFingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(body.descriptorFingerprint))
+    throw apiError('invalid_probe', '保存连接必须同时提供有效的 probeId 和描述指纹', 400);
+  if (!record) throw apiError('probe_not_found', '探测证据不存在', 404);
+  if (record.probeId !== body.probeId || record.owner !== record.owner)
+    throw apiError('probe_not_found', '探测证据不存在', 404);
+  if (record.descriptorFingerprint !== body.descriptorFingerprint)
+    throw apiError('probe_descriptor_changed', '连接描述已改变，请重新检测');
+  if (['queued', 'probing', 'cancelling'].includes(record.status))
+    throw apiError('probe_not_finished', '探测尚未结束', 409);
+  const candidatePlan = plan({...descriptor, id: record.descriptor.id, revision: record.descriptor.revision});
+  if (candidatePlan.descriptorFingerprint !== body.descriptorFingerprint)
+    throw apiError('probe_descriptor_changed', '连接描述已改变，请重新检测');
+  const planned = plan(record.descriptor, {owner: record.owner});
+  if (planned.descriptorFingerprint !== body.descriptorFingerprint)
+    throw apiError('probe_descriptor_changed', '连接描述已改变，请重新检测');
+  return {
+    descriptor,
+    probeEvidence: publicProbeReport(probeSnapshot(record)),
+  };
+}
 export function createAgentConnectionsApi({
   cwd = process.cwd(),
   store = createConnectionStore({cwd}),
@@ -157,7 +196,8 @@ export function createAgentConnectionsApi({
   }
 
   async function startProbe(body) {
-    const descriptor = descriptorFromProbe(body?.descriptor);
+    const inputDescriptor = descriptorFromProbe(body?.descriptor);
+    const descriptor = mergeStoredEnvRefs(inputDescriptor, storedDescriptor(store, inputDescriptor.id));
     let planValue;
     try {planValue = plan(descriptor);}
     catch (error) {
@@ -247,6 +287,29 @@ export function createAgentConnectionsApi({
         }
         if (req.method === 'POST') {
           const body = await readJson();
+          if (body?.connection !== undefined) {
+            const record = body.probeId
+              ? probes.get(String(body.probeId)) ?? (() => {
+                try {return loadProbeRecord(cwd, body.probeId);}
+                catch {return null;}
+              })()
+              : null;
+            const evidence = probeEvidenceForSave(body, record, plan);
+            const {
+              id: ignoredId,
+              revision: ignoredRevision,
+              capabilities: ignoredCapabilities,
+              probeEvidence: ignoredProbeEvidence,
+              createdAt: ignoredCreatedAt,
+              updatedAt: ignoredUpdatedAt,
+              deletedAt: ignoredDeletedAt,
+              ...candidate
+            } = evidence.descriptor;
+            const created = evidence.probeEvidence
+              ? store.createConnectionWithProbe(candidate, evidence.probeEvidence)
+              : store.createConnection(candidate);
+            return json(201, {connection: publicConnection(created)});
+          }
           const created = store.createConnection(body);
           return json(201, {connection: publicConnection(created)});
         }
@@ -283,8 +346,30 @@ export function createAgentConnectionsApi({
         if (req.method === 'DELETE') {
           updated = store.removeConnection(id, expectedRevision);
         } else {
-          const {expectedRevision: ignored, ...patch} = body;
-          updated = store.updateConnection(id, expectedRevision, patch);
+          const {expectedRevision: ignored, probeId, descriptorFingerprint, ...patch} = body;
+          const probeEvidence = probeId || descriptorFingerprint
+            ? (() => {
+              const record = probeId
+                ? probes.get(String(probeId)) ?? (() => {
+                  try {return loadProbeRecord(cwd, probeId);}
+                  catch {return null;}
+                })()
+                : null;
+              const existing = store.getConnection(id);
+              return probeEvidenceForSave({connection: {
+                ...existing,
+                ...patch,
+                launch: patch.launch === null ? undefined
+                  : mergeStoredEnvRefs({transport: existing.transport, launch: patch.launch ?? existing.launch}, existing).launch,
+                endpoint: patch.endpoint === null ? undefined : patch.endpoint ?? existing.endpoint,
+                profileRef: patch.profileRef === null ? undefined : patch.profileRef ?? existing.profileRef,
+                credentialRef: patch.credentialRef === null ? undefined : patch.credentialRef ?? existing.credentialRef,
+              }, probeId, descriptorFingerprint}, record, plan).probeEvidence;
+            })()
+            : null;
+          updated = probeEvidence
+            ? store.updateConnectionWithProbe(id, expectedRevision, patch, probeEvidence)
+            : store.updateConnection(id, expectedRevision, patch);
         }
         return json(200, {connection: publicConnection(updated, {includeDeleted: true})});
       }

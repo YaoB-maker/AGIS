@@ -56,7 +56,7 @@ test('页面提供独立隐藏主视图、计数与按序加载的 classic 脚�
   assert.match(PAGE, /data-view="discovery"[^>]*>[\s\S]*?待办建议[\s\S]*?id="discovery-count"/);
   assert.match(PAGE, /<main[^>]*id="discovery-view"[^>]*hidden/);
   assert.ok(PAGE.indexOf('id="discovery-view"') > PAGE.indexOf('id="history-view"'));
-  assert.match(PAGE, /src="\/app.js"><\/script><script src="\/discovery.js"><\/script><script src="\/projects.js"><\/script><script type="module" src="\/layout.js"/);
+  assert.match(PAGE, /src="\/app.js"><\/script><script src="\/discovery.js"><\/script><script src="\/projects.js"><\/script><script src="\/agent-connections.js"><\/script><script type="module" src="\/layout.js"/);
 });
 
 test('DOMReady 只读计数，15 秒可见轮询只 GET，隐藏暂停读取', async () => {

@@ -1124,7 +1124,12 @@ async function checkHealth() {
 }
 
 function autoGrow(input) { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight,180) + 'px'; }
-function openAgents() { setSidebar(false); $('agents-dialog').showModal(); }
+function openAgents() {
+  setSidebar(false);
+  window.agisAgentConnections?.open();
+  $('agents-dialog').showModal();
+  $('agent-connections-manager')?.scrollIntoView?.({block:'start'});
+}
 
 window.addEventListener('DOMContentLoaded',() => {
   window.addEventListener('agis:discovery-submitted',event=>{

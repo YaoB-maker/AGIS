@@ -1,6 +1,6 @@
 # AGIS 开发任务（客户端 Agent 接入与通用调用）
 
-版本0.10（文档修订号），2026-11-13。唯一开发任务状态源；业务运行状态仍以.agis结构化记录为准。本版T-201～T-219共19项；T-201至T-209完成，下一项为T-210。旧T-001/T-101仅保留文档完成事实，旧待办原样归档到[历史清单](docs/archive/2026-11-12-hermes-dispatch-todo.md)；映射见[当前实施计划](docs/superpowers/plans/2026-11-13-agent-connections.md)。
+版本0.11（文档修订号），2026-11-13。唯一开发任务状态源；业务运行状态仍以.agis结构化记录为准。本版T-201～T-219共19项；T-201至T-210完成，下一项为T-211。旧T-001/T-101仅保留文档完成事实，旧待办原样归档到[历史清单](docs/archive/2026-11-12-hermes-dispatch-todo.md)；映射见[当前实施计划](docs/superpowers/plans/2026-11-13-agent-connections.md)。
 
 - [x] T-001 旧可靠交付方案基线审查（历史完成）
   类型: 文档
@@ -101,14 +101,14 @@
   结果: PASS（本地组件与HTTP验证）
   证据: docs/reviews/2026-11-13-agent-connections-http.md
 
-- [ ] T-210 客户端添加、检测和管理闭环
+- [x] T-210 客户端添加、检测和管理闭环
   类型: 开发
   依赖: T-209
-  文件: src/web/agent-connections.js, src/web/ui.mjs, src/web/app.js, src/web/styles.mjs, tests/agent-connections-ui.test.mjs, desktop/
+  文件: src/web/agent-connections.js, src/web/agent-connections-api.mjs, src/agents/connection-store.mjs, src/web/ui.mjs, src/web/app.js, src/web/server.mjs, src/web/styles.mjs, tests/agent-connections-ui.test.mjs
   验收: CN-01至06/15/16；发现/命令/URL/导入、检测/保存、编辑/禁用/删除和重启保留
   验证: 浏览器/WebView2本地fake-Agent冒烟、迟到/取消/键盘/375px和低高度
-  结果: 未执行
-  证据: 待生成
+  结果: PASS（客户端、HTTP、真实Chromium/WebView2 fake Agent）
+  证据: docs/reviews/2026-11-13-agent-connections-ui.md
 
 - [ ] T-211 动态连接无模型派发与持久回执
   类型: 开发

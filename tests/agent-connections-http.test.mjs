@@ -195,6 +195,179 @@ test('探测可在保存前运行，重复请求复用 probeId，报告绑定相
   assert.deepEqual((await request(base, '/api/agent-connections')).body.connections, []);
 });
 
+test('保存连接时绑定已完成探测，探测描述改变后旧证据不能写入', async t => {
+  const f = fixture(t);
+  const script = path.join(f.cwd, 'handshake-agent.cjs');
+  fs.writeFileSync(script, `
+    if (process.argv[2] === '--version')
+      console.log(JSON.stringify({protocol:'acp',protocolVersion:1,agentInfo:{name:'saved-agent'},capabilities:{execute:'supported'}}));
+  `);
+  const {port} = await server(t, f);
+  const base = `http://127.0.0.1:${port}`;
+  const descriptor = connection({
+    id: 'candidate-to-save',
+    revision: 1,
+    displayName: '保存前检测 Agent',
+    launch: {executable: process.execPath, args: [script], envRefs: {}},
+  });
+  const started = await request(base, '/api/agent-connections/probe', {
+    method: 'POST',
+    body: {descriptor},
+  });
+  assert.equal(started.status, 202);
+  let report;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    report = (await request(base, `/api/agent-probes/${started.body.probe.probeId}`)).body.probe;
+    if (!['queued', 'probing'].includes(report.status)) break;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(report.status, 'handshake_ok', JSON.stringify(report));
+
+  const saved = await request(base, '/api/agent-connections', {
+    method: 'POST',
+    body: {
+      connection: descriptor,
+      probeId: started.body.probe.probeId,
+      descriptorFingerprint: started.body.probe.descriptorFingerprint,
+    },
+  });
+  assert.equal(saved.status, 201, JSON.stringify(saved));
+  assert.equal(saved.body.connection.probeEvidence.status, 'handshake_ok');
+  assert.equal(saved.body.connection.probeEvidence.owner, undefined);
+  assert.match(saved.body.connection.probeEvidence.descriptorFingerprint, /^[a-f0-9]{64}$/);
+
+  const changed = await request(base, '/api/agent-connections', {
+    method: 'POST',
+    body: {
+      connection: {...descriptor, displayName: '已改变'},
+      probeId: started.body.probe.probeId,
+      descriptorFingerprint: started.body.probe.descriptorFingerprint,
+    },
+  });
+  assert.equal(changed.status, 409);
+  assert.equal(changed.body.reason, 'probe_descriptor_changed');
+});
+
+test('编辑连接时可绑定当前修订的新探测，描述变化后旧证据不能覆盖', async t => {
+  const f = fixture(t);
+  const script = path.join(f.cwd, 'edited-handshake-agent.cjs');
+  fs.writeFileSync(script, `
+    if (process.argv[2] === '--version')
+      console.log(JSON.stringify({protocol:'acp',protocolVersion:1,agentInfo:{name:'edited-agent'},capabilities:{execute:'supported'}}));
+  `);
+  const {port} = await server(t, f);
+  const base = `http://127.0.0.1:${port}`;
+  const descriptor = connection({
+    displayName: '编辑前 Agent',
+    launch: {executable: process.execPath, args: [script], envRefs: {}},
+  });
+  const created = await request(base, '/api/agent-connections', {
+    method: 'POST',
+    body: descriptor,
+  });
+  assert.equal(created.status, 201);
+  const current = {
+    ...descriptor,
+    id: created.body.connection.id,
+    revision: created.body.connection.revision,
+    displayName: '编辑后 Agent',
+  };
+  const started = await request(base, '/api/agent-connections/probe', {
+    method: 'POST',
+    body: {descriptor: current},
+  });
+  assert.equal(started.status, 202);
+  let report;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    report = (await request(base, `/api/agent-probes/${started.body.probe.probeId}`)).body.probe;
+    if (!['queued', 'probing'].includes(report.status)) break;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(report.status, 'handshake_ok', JSON.stringify(report));
+
+  const edited = await request(base, `/api/agent-connections/${current.id}`, {
+    method: 'PATCH',
+    body: {
+      expectedRevision: current.revision,
+      displayName: current.displayName,
+      probeId: started.body.probe.probeId,
+      descriptorFingerprint: started.body.probe.descriptorFingerprint,
+    },
+  });
+  assert.equal(edited.status, 200, JSON.stringify(edited));
+  assert.equal(edited.body.connection.revision, 2);
+  assert.equal(edited.body.connection.displayName, '编辑后 Agent');
+  assert.equal(edited.body.connection.probeEvidence.status, 'handshake_ok');
+  assert.equal(edited.body.connection.probeEvidence.owner, undefined);
+
+  const stale = await request(base, `/api/agent-connections/${current.id}`, {
+    method: 'PATCH',
+    body: {
+      expectedRevision: 2,
+      displayName: '再次修改',
+      probeId: started.body.probe.probeId,
+      descriptorFingerprint: started.body.probe.descriptorFingerprint,
+    },
+  });
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body.reason, 'probe_descriptor_changed');
+  assert.equal((await request(base, '/api/agent-connections')).body.connections[0].revision, 2);
+});
+
+test('已有连接重新探测时省略envRefs仍使用已保存引用，探测和保存指纹一致', async t => {
+  const f = fixture(t);
+  const script = path.join(f.cwd, 'env-ref-agent.cjs');
+  fs.writeFileSync(script, `
+    if (process.argv[2] === '--version')
+      console.log(JSON.stringify({protocol:'acp',protocolVersion:1,agentInfo:{name:'env-ref-agent'},capabilities:{execute:'supported'}}));
+  `);
+  const {port} = await server(t, f);
+  const base = `http://127.0.0.1:${port}`;
+  const descriptor = connection({
+    displayName: '保留环境引用 Agent',
+    launch: {executable: process.execPath, args: [script], envRefs: {TOKEN: 'env:AGENT_TOKEN'}},
+  });
+  const created = await request(base, '/api/agent-connections', {method: 'POST', body: descriptor});
+  assert.equal(created.status, 201);
+  const current = {
+    ...descriptor,
+    id: created.body.connection.id,
+    revision: created.body.connection.revision,
+    launch: {executable: process.execPath, args: [script]},
+  };
+  const started = await request(base, '/api/agent-connections/probe', {
+    method: 'POST',
+    body: {descriptor: current},
+  });
+  assert.equal(started.status, 202, JSON.stringify(started));
+  const persisted = JSON.parse(fs.readFileSync(path.join(f.cwd, '.agis', 'agent-connections', 'probes',
+    `${started.body.probe.probeId}.api.json`), 'utf8'));
+  assert.deepEqual(persisted.descriptor.launch.envRefs, {TOKEN: 'env:AGENT_TOKEN'});
+
+  let report;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    report = (await request(base, `/api/agent-probes/${started.body.probe.probeId}`)).body.probe;
+    if (!['queued', 'probing'].includes(report.status)) break;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(report.status, 'handshake_ok', JSON.stringify(report));
+
+  const edited = await request(base, `/api/agent-connections/${current.id}`, {
+    method: 'PATCH',
+    body: {
+      expectedRevision: current.revision,
+      displayName: current.displayName,
+      launch: current.launch,
+      probeId: started.body.probe.probeId,
+      descriptorFingerprint: started.body.probe.descriptorFingerprint,
+    },
+  });
+  assert.equal(edited.status, 200, JSON.stringify(edited));
+  assert.deepEqual(edited.body.connection.launch.envRefNames, ['TOKEN']);
+  assert.equal(edited.body.connection.probeEvidence.descriptorFingerprint,
+    started.body.probe.descriptorFingerprint);
+});
+
 test('探测描述指纹变化不能复用旧探测，进程队列仍限制为两个', async t => {
   const f = fixture(t);
   const markerDir = path.join(f.cwd, 'markers');

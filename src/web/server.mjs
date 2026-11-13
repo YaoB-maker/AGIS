@@ -215,6 +215,7 @@ export function startServer({ port = 5180, host = "127.0.0.1", cwd = process.cwd
       if(url.pathname==="/layout.js")return send(res,200,fs.readFileSync(path.join(HERE,"layout.js"),"utf8"),MIME[".js"]);
       if(url.pathname==='/discovery.js')return send(res,200,fs.readFileSync(path.join(HERE,'discovery.js'),'utf8'),MIME['.js']);
       if(url.pathname==='/projects.js')return send(res,200,fs.readFileSync(path.join(HERE,'projects.js'),'utf8'),MIME['.js']);
+      if(url.pathname==='/agent-connections.js')return send(res,200,fs.readFileSync(path.join(HERE,'agent-connections.js'),'utf8'),MIME['.js']);
       if (url.pathname === "/app.js") {
         return send(res, 200, fs.readFileSync(APP_JS, "utf8"), MIME[".js"]);
       }

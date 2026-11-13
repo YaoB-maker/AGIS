@@ -171,6 +171,52 @@ export const STYLES = `
 .learning-status strong{font-weight:500}.learning-status span{color:var(--secondary);flex:1;min-width:160px;font-size:11px}.learning-status button{color:var(--green);min-height:36px;padding:6px 10px;border:1px solid var(--line-strong);border-radius:8px;background:var(--surface)}
 .adapter-routing{font-size:11px;color:var(--secondary);margin:7px 0;line-height:1.7;overflow-wrap:anywhere}
 
+/* Agent connection management stays inside the existing executor dialog. */
+.agent-manager-dialog[open]{display:flex;flex-direction:column;padding:0;overflow:hidden;max-height:90dvh;width:min(820px,calc(100% - 32px))}
+.agent-manager-dialog>.dialog-heading{flex-shrink:0;padding:16px 22px;border-bottom:1px solid var(--line);background:var(--surface)}
+.agent-manager-dialog>.dialog-description{flex-shrink:0;margin:10px 22px 0}
+.agent-manager-dialog>.agent-connections-manager{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:16px 22px;scrollbar-gutter:stable}
+.agent-manager-dialog>.adapter-heading,.agent-manager-dialog>#adapters,.agent-manager-dialog>.dialog-footer{display:none}
+.agent-manager-heading,.agent-editor-heading,.agent-card-main,.agent-probe-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.agent-manager-heading h3,.agent-editor-heading h3,.adapter-heading h3{margin:0;font-size:16px}
+.agent-manager-heading p,.adapter-heading p{margin:5px 0 0;color:var(--secondary);font-size:12px;line-height:1.7}
+.agent-connections-list{display:grid;gap:10px;margin-top:14px}
+.agent-manager-empty{border:1px dashed var(--line-strong);border-radius:10px;padding:18px;text-align:center;color:var(--secondary);font-size:12px;line-height:1.8}
+.agent-manager-empty p{margin:4px 0 0}
+.agent-connection-card{border:1px solid var(--line);border-radius:12px;padding:14px;background:var(--surface);overflow-wrap:anywhere}
+.agent-card-main h4{margin:0;font-size:14px}.agent-card-main p{margin:4px 0 0;color:var(--secondary);font-size:11px}
+.agent-card-evidence{display:flex;flex-wrap:wrap;gap:5px;margin:10px 0}
+.agent-card-evidence span{border-radius:999px;background:var(--soft);padding:3px 7px;color:var(--secondary);font-size:10px}
+.agent-card-reason{margin:0;color:var(--muted);font-size:11px;line-height:1.7}
+.agent-card-actions{display:flex;gap:7px;flex-wrap:wrap;margin-top:10px}
+.agent-card-actions button,.agent-candidate{min-height:38px;padding:6px 10px;border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);color:var(--text);font-size:11px}
+.agent-status{display:inline-flex;border-radius:999px;padding:3px 8px;background:var(--soft);color:var(--secondary);font-size:10px;white-space:nowrap}
+.agent-status-handshake_ok{background:#edf6ef;color:var(--green)}.agent-status-auth_required,.agent-status-unknown,.agent-status-cancelling{background:var(--amber-soft);color:var(--amber)}.agent-status-unreachable,.agent-status-protocol_mismatch,.agent-status-unsupported{background:var(--red-soft);color:var(--red)}
+.agent-connection-editor{border:1px solid var(--line-strong);border-radius:12px;padding:16px;margin-top:14px;background:var(--surface)}
+.agent-editor-heading{border-bottom:1px solid var(--line);padding-bottom:10px;margin-bottom:12px}
+#agent-connection-form{display:grid;gap:12px}
+.agent-discovery-box{border:1px solid var(--line);border-radius:10px;padding:12px;background:var(--soft)}
+.agent-discovery-box>label,.agent-field,.agent-form-grid label,.agent-advanced label{font-size:11px;color:var(--secondary)}
+.agent-import-box{border:1px solid var(--line);border-radius:10px;padding:12px;background:var(--soft)}
+.agent-import-box>summary{cursor:pointer;min-height:34px;line-height:34px;font-size:12px}
+.agent-import-box>label{display:flex;flex-direction:column;gap:6px;color:var(--secondary);font-size:11px}
+.agent-import-box textarea{min-height:100px;padding:8px 10px;border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);color:var(--text);font:12px/1.7 var(--mono)}
+.agent-import-box>button{margin-top:8px}.agent-import-box>p{min-height:1.7em;margin:7px 0 0;color:var(--secondary);font-size:11px;line-height:1.7}.agent-import-box>p.err{color:#934438}
+.agent-discovery-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;margin-top:6px}
+.agent-connection-discovery{max-height:220px;overflow-y:auto;margin-top:8px}
+.agent-connection-discovery>p{margin:0;font-size:11px;color:var(--secondary);line-height:1.7}
+.agent-candidate{display:flex;flex-direction:column;align-items:flex-start;width:100%;margin-top:6px;text-align:left}.agent-candidate span,.agent-candidate small{color:var(--secondary);overflow-wrap:anywhere}
+.agent-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.agent-form-grid label,.agent-field{display:flex;flex-direction:column;gap:5px}
+.agent-form-grid input,.agent-form-grid select,.agent-field input,.agent-discovery-row textarea,.agent-advanced textarea{min-height:40px;padding:8px 10px;border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);color:var(--text);font:inherit}
+.agent-role-choice{display:flex;flex-wrap:wrap;align-items:center;gap:10px;border:0;padding:0;font-size:11px}.agent-role-choice legend{width:100%;color:var(--secondary);margin-bottom:5px}.agent-role-choice label{display:flex;gap:5px;align-items:center}.agent-role-choice p{flex-basis:100%;margin:0;color:var(--muted);font-size:10px}.agent-role-choice.is-disabled{opacity:.55}
+.agent-advanced{border-top:1px solid var(--line);padding-top:10px}.agent-advanced>summary{cursor:pointer;min-height:34px;line-height:34px;font-size:12px}.agent-advanced>p{color:var(--muted);font-size:10px;line-height:1.7}
+.agent-probe-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:12px}.agent-probe-row p{flex:1;min-width:180px;margin:0;color:var(--secondary);font-size:11px;line-height:1.7}.agent-probe-row p.err{color:#934438}
+.agent-probe-evidence{border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--soft);font-size:11px;line-height:1.7}.agent-probe-evidence>p{margin:0;color:var(--secondary)}.agent-probe-heading{justify-content:flex-start;align-items:center}.agent-probe-evidence dl{display:grid;grid-template-columns:80px minmax(0,1fr);gap:5px 10px;margin:9px 0 0}.agent-probe-evidence dt{color:var(--muted)}.agent-probe-evidence dd{margin:0;overflow-wrap:anywhere}
+.agent-editor-actions{justify-content:flex-end}.adapter-heading{border-top:1px solid var(--line);padding-top:16px;margin-top:16px}.adapter-heading p{color:var(--secondary)}
+@media(max-width:760px){.agent-manager-dialog[open]{width:calc(100% - 16px);max-height:calc(100dvh - 16px)}.agent-manager-dialog>.dialog-heading,.agent-connections-manager{padding-left:14px;padding-right:14px}.agent-manager-dialog>.dialog-description{margin-left:14px;margin-right:14px}.agent-form-grid{grid-template-columns:minmax(0,1fr)}.agent-discovery-row{grid-template-columns:minmax(0,1fr)}.agent-manager-heading{align-items:stretch;flex-direction:column}.agent-manager-heading button,.agent-probe-row button,.agent-editor-actions button{min-height:44px}.agent-editor-actions>button{flex:1}.agent-connection-editor{padding:12px}}
+@media(max-height:680px){.agent-manager-dialog>.dialog-heading{padding-top:10px;padding-bottom:10px}.agent-manager-dialog>.dialog-description{margin-top:6px}.agent-connections-manager{padding-top:10px}.agent-connection-card{padding:10px}.agent-connection-editor{margin-top:10px}}
+
 /* Independent discovery page; keep candidate controls out of the conversation. */
 .discovery-view{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:32px clamp(16px,4vw,56px) 48px;scrollbar-gutter:stable}
 .discovery-view>*{max-width:960px;margin-left:auto;margin-right:auto}
