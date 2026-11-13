@@ -103,3 +103,12 @@
 - T-205实现ACP stdio initialize、session/new、session/prompt、session/update、session/request_permission与session/cancel映射。同一驱动运行两个未知品牌fake Agent；权限回应绑定原生request ID、prompt ID和generation；取消只返回ACK，进程异常退出产生interrupted/process_exited。
 - 验证：发现与探测19/19、进程取消12/12、ACP 7/7；最终完整npm test 570/570，0失败/取消/跳过，54182ms。仅证明本地fake Agent与组件行为，不证明真实ACP Agent、Codex/Claude原生入口、客户端或桌面闭环。
 - T-204、T-205已在TODO勾选；下一实施入口为T-206 Codex app-server原生驱动。本轮未调用真实模型、未安装Agent、未修改原生配置，未合并默认分支。
+
+## 2026-11-13 — T-206 Codex app-server原生驱动完成
+
+- 新增Codex app-server驱动及本地fake进程，先以12项协议测试覆盖原生线程/回合、消息增量、命令/文件/权限审批、原生resolved、严格终态、事件游标、UTF-8与帧限额。
+- 协议只发送app-server原生JSONL，不附加`jsonrpc`；`initialize`成功后才发`initialized`。`thread/start`只传`cwd`，`thread/resume`只传`threadId`与`cwd`，`turn/start`只传`threadId`与`input`，不覆盖原生model/provider/sandbox/approval配置。
+- 三类审批绑定原生request ID、promptId、generation和thread/turn；权限回应必须是被请求权限的子集。取消请求的ACK只表示请求已送达，只有原生`turn/completed(status=interrupted)`才确认停止。
+- 实现审查发现初始化RPC超时曾错误传给`spawnManaged`进程生命周期，可能导致握手成功后长任务仍被终止；已拆分手握超时与进程生命周期，并补长任务回归。
+- 验证：Codex app-server协议12/12、进程取消联合12/12；完整`npm test`582/582，0失败/取消/跳过，约57.5秒。测试运行于允许本地子进程的环境；未调用真实Codex模型、未创建真实原生thread、未修改原生配置。
+- T-206已在TODO勾选；下一实施入口为T-207 Claude结构化CLI与明确能力降级。本轮不合并默认分支。

@@ -1,6 +1,6 @@
 # AGIS —— Agent Guild Intelligence System
 
-> 当前后续开发入口：[客户端添加 Agent、自动检测与通用调用计划](docs/superpowers/plans/2026-11-13-agent-connections.md)、[设计补充](docs/superpowers/specs/2026-11-13-agent-connections-design.md)、[任务状态](TODO.md)、[10Router运行模式分析](docs/reviews/2026-11-13-10router-runtime-analysis.md)。连接契约、存储、静态发现、无模型探测与通用 ACP fake Agent 驱动已通过本地组件验证；Codex/Claude 原生驱动、客户端入口和真实 Agent 闭环尚未完成；下文描述现有工作台基线。
+> 当前后续开发入口：[客户端添加 Agent、自动检测与通用调用计划](docs/superpowers/plans/2026-11-13-agent-connections.md)、[设计补充](docs/superpowers/specs/2026-11-13-agent-connections-design.md)、[任务状态](TODO.md)、[10Router运行模式分析](docs/reviews/2026-11-13-10router-runtime-analysis.md)。连接契约、存储、静态发现、无模型探测、通用 ACP fake Agent 驱动和 Codex fake app-server 驱动已通过本地组件验证；Claude 原生驱动、客户端入口和真实 Agent 闭环尚未完成；下文描述现有工作台基线。
 
 当前整合版提供“项目与目标”页面：注册本机 Git 项目，生成阶段计划，核对范围、预算和验收后明确批准并启动。默认最多两个项目、两个 Agent 外层调用并发；同项目写入串行，交付后可预览并明确采用成果。原聊天与任务入口保留。阶段余额接力只使用目标选定的执行器及冻结规则，详见 [Agent 接力](docs/model-relay.md)。
 

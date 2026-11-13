@@ -1,6 +1,6 @@
 # AGIS 开发任务（客户端 Agent 接入与通用调用）
 
-版本0.6（文档修订号），2026-11-13。唯一开发任务状态源；业务运行状态仍以.agis结构化记录为准。本版T-201～T-219共19项；T-201至T-205完成，下一项为T-206。旧T-001/T-101仅保留文档完成事实，旧待办原样归档到[历史清单](docs/archive/2026-11-12-hermes-dispatch-todo.md)；映射见[当前实施计划](docs/superpowers/plans/2026-11-13-agent-connections.md)。
+版本0.7（文档修订号），2026-11-13。唯一开发任务状态源；业务运行状态仍以.agis结构化记录为准。本版T-201～T-219共19项；T-201至T-206完成，下一项为T-207。旧T-001/T-101仅保留文档完成事实，旧待办原样归档到[历史清单](docs/archive/2026-11-12-hermes-dispatch-todo.md)；映射见[当前实施计划](docs/superpowers/plans/2026-11-13-agent-connections.md)。
 
 - [x] T-001 旧可靠交付方案基线审查（历史完成）
   类型: 文档
@@ -65,14 +65,14 @@
   结果: PASS（本地fake Agent验证）
   证据: docs/reviews/2026-11-13-agent-acp-driver.md
 
-- [ ] T-206 Codex app-server原生驱动
+- [x] T-206 Codex app-server原生驱动
   类型: 开发
   依赖: T-203
   文件: src/agents/drivers/codex-app-server.mjs, src/adapters/codex.mjs, tests/agent-codex-rpc.test.mjs
   验收: CN-07/08/11；原生线程/回合、审批、中断，配置和实际版本保持
-  验证: fake app-server协议与真实本地进程取消测试，不调用模型
-  结果: 未执行
-  证据: 待生成
+  验证: fake app-server原生JSONL、线程/回合、三类审批、原生resolved、事件gap、严格终态、取消ACK与interrupted确认、配置保持12/12；进程取消联合12/12；完整回归582/582
+  结果: PASS（本地fake app-server验证）
+  证据: docs/reviews/2026-11-13-agent-codex-app-server.md
 
 - [ ] T-207 Claude结构化CLI与明确能力降级
   类型: 开发

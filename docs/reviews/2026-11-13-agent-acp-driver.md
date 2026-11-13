@@ -4,7 +4,7 @@
 
 ## 失败测试
 
-先新增 `tests/agent-acp.test.mjs` 与本地 fake Agent，再因 `src/agents/acp.mjs` 不存在形成 RED。实现过程中暴露并关闭以下边界：
+先新增 `tests/agent-acp.test.mjs` 与本地 fake Agent，再因 `src/agents/drivers/acp.mjs` 不存在形成 RED。实现过程中暴露并关闭以下边界：
 
 - 权限回应曾使用私有 `session/prompt_permission`；现在回应原生 `session/request_permission` 的 JSON-RPC request ID。
 - 权限请求可能被旧 prompt 或旧 generation 回应；现在绑定原生 request ID、prompt ID 与 generation。
