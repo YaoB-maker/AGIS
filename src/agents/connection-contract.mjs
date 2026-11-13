@@ -1,5 +1,5 @@
 const INPUT_FIELDS = new Set(['schemaVersion','displayName','kind','enabled','allowedRoles','driverId','driverVersion',
-  'transport','launch','endpoint','profileRef','credentialRef']);
+  'transport','launch','endpoint','profileRef','credentialRef','legacyAdapterIds']);
 const HOST_FIELDS = new Set(['id','revision','capabilities','probeEvidence','createdAt','updatedAt','deletedAt']);
 const KINDS = new Set(['agent','tool_service','model_provider']);
 const ROLES = new Set(['execute','verify']);
@@ -43,6 +43,13 @@ export function validateConnection(input) {
   if(result.kind!=='agent'&&result.allowedRoles.length) throw connectionError('invalid_connection','Only agents may receive execution roles');
   if(!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(input.driverId??'')) throw connectionError('invalid_connection','Invalid driverId');
   if(input.driverVersion!==undefined) text(input.driverVersion,'driverVersion',100);
+  if(input.legacyAdapterIds!==undefined) {
+    if(!Array.isArray(input.legacyAdapterIds)||input.legacyAdapterIds.length>32||
+      input.legacyAdapterIds.some(id=>typeof id!=='string'||!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(id))||
+      new Set(input.legacyAdapterIds).size!==input.legacyAdapterIds.length)
+      throw connectionError('invalid_connection','legacyAdapterIds must contain unique adapter identifiers');
+    result.legacyAdapterIds=[...input.legacyAdapterIds];
+  }
   if(!['stdio','http','sse'].includes(input.transport)) throw connectionError('invalid_connection','Unsupported transport');
   if(input.transport==='stdio') {
     if(input.endpoint!==undefined) throw connectionError('invalid_connection','stdio cannot contain endpoint');

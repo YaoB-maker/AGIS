@@ -178,6 +178,7 @@ function verifierIndependent(candidate, executions, config) {
 function exclusionFor(candidate, { role, config, executionIdentities, usedCandidateIds, now }) {
   if (!config.enabled) return 'routing disabled';
   if (!candidate || typeof candidate !== 'object') return 'candidate missing';
+  if (candidate.kind === 'model_provider') return 'model provider cannot execute or verify work';
   if (typeof candidate.candidateId !== 'string' || !candidate.candidateId.trim()) return 'candidate id missing';
   if (usedCandidateIds.has(candidate.candidateId)) return 'candidate already used';
   if (!Array.isArray(candidate.roleCapabilities) || !candidate.roleCapabilities.includes(role)) return `role ${role} unsupported`;

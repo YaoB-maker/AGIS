@@ -9,6 +9,25 @@ import { probeMagpie, runMagpie } from "./magpie.mjs";
 import { runMock } from "./mock.mjs";
 import { localExecutable, modelHealth, settingsEnv } from "../settings.mjs";
 
+const LEGACY_ADAPTER_CONNECTION_IDS=Object.freeze({
+  claude:'agent-claude',
+  codex:'agent-codex',
+  magpie:'provider-magpie',
+  qoder:'agent-qoder',
+  dsh:'agent-dsh',
+  workbuddy:'agent-workbuddy',
+  trae:'agent-trae',
+  mock:'agent-mock',
+});
+
+/**
+ * Legacy adapter IDs remain readable during migration. The stable connection ID
+ * is used by new persisted work; this function never grants a role by itself.
+ */
+export function migrateLegacyAdapterId(adapterId) {
+  return LEGACY_ADAPTER_CONNECTION_IDS[String(adapterId??'')]??null;
+}
+
 // runMagpie captures this environment at module load, not per health request.
 const magpieGateway = process.env.MAGPIE_URL || 'http://127.0.0.1:3425';
 

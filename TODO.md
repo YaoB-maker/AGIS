@@ -1,6 +1,6 @@
 # AGIS 开发任务（客户端 Agent 接入与通用调用）
 
-版本0.8（文档修订号），2026-11-13。唯一开发任务状态源；业务运行状态仍以.agis结构化记录为准。本版T-201～T-219共19项；T-201至T-207完成，下一项为T-208。旧T-001/T-101仅保留文档完成事实，旧待办原样归档到[历史清单](docs/archive/2026-11-12-hermes-dispatch-todo.md)；映射见[当前实施计划](docs/superpowers/plans/2026-11-13-agent-connections.md)。
+版本0.9（文档修订号），2026-11-13。唯一开发任务状态源；业务运行状态仍以.agis结构化记录为准。本版T-201～T-219共19项；T-201至T-208完成，下一项为T-209。旧T-001/T-101仅保留文档完成事实，旧待办原样归档到[历史清单](docs/archive/2026-11-12-hermes-dispatch-todo.md)；映射见[当前实施计划](docs/superpowers/plans/2026-11-13-agent-connections.md)。
 
 - [x] T-001 旧可靠交付方案基线审查（历史完成）
   类型: 文档
@@ -83,14 +83,14 @@
   结果: PASS（本地fake CLI验证）
   证据: docs/reviews/2026-11-13-agent-claude-cli-driver.md
 
-- [ ] T-208 动态Agent目录、资格和冻结快照
+- [x] T-208 动态Agent目录、资格和冻结快照
   类型: 开发
   依赖: T-204, T-205, T-206, T-207
   文件: src/agents/registry.mjs, src/agents/driver-registry.mjs, src/adapters/registry.mjs, src/model-routing.mjs, tests/agent-registry.test.mjs
   验收: CN-01/06至10/12/14；同协议新增不改后端，身份未知writer=0，编辑不改活动快照
   验证: 两个未知品牌、模型网关分类、别名、禁用/删除、旧ID迁移和路由回归
-  结果: 未执行
-  证据: 待生成
+  结果: PASS（本地组件验证）
+  证据: docs/reviews/2026-11-13-agent-registry.md
 
 - [ ] T-209 可信连接管理与探测API
   类型: 开发
