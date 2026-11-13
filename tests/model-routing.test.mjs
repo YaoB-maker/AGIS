@@ -32,7 +32,11 @@ function candidate(overrides = {}) {
 }
 
 async function routing() {
-  return import('../src/model-routing.mjs');
+  const module = await import('../src/model-routing.mjs');
+  // Quota fixtures use a fixed reference date; individual cases may override it.
+  return { ...module, selectModelCandidate: options => module.selectModelCandidate({
+    now: new Date('2026-11-10T00:00:00.000Z'), ...options,
+  }) };
 }
 
 function workspace(t) {

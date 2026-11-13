@@ -28,8 +28,8 @@ export function createRun({ goal, adapter, concurrency, cwd = process.cwd() }) {
 export function writeJson(file, obj) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const temp = file + ".tmp-" + process.pid;
-  fs.writeFileSync(temp, JSON.stringify(obj, null, 2), "utf8");
   try {
+    fs.writeFileSync(temp, JSON.stringify(obj, null, 2), "utf8");
     for(let attempt=0;;attempt++){
       try { fs.renameSync(temp,file);break; }
       catch(error){

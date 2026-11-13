@@ -1,6 +1,6 @@
 # AGIS 开发任务（客户端 Agent 接入与通用调用）
 
-版本0.3（文档修订号），2026-11-13。唯一开发任务状态源；业务运行状态仍以.agis结构化记录为准。本版T-201～T-219共19项；产品任务均未执行。旧T-001/T-101仅保留文档完成事实，旧待办原样归档到[历史清单](docs/archive/2026-11-12-hermes-dispatch-todo.md)；映射见[当前实施计划](docs/superpowers/plans/2026-11-13-agent-connections.md)。
+版本0.3（文档修订号），2026-11-13。唯一开发任务状态源；业务运行状态仍以.agis结构化记录为准。本版T-201～T-219共19项；T-201/202文档完成、T-203组件验证通过、T-204进行中，其余未执行。旧T-001/T-101仅保留文档完成事实，旧待办原样归档到[历史清单](docs/archive/2026-11-12-hermes-dispatch-todo.md)；映射见[当前实施计划](docs/superpowers/plans/2026-11-13-agent-connections.md)。
 
 - [x] T-001 旧可靠交付方案基线审查（历史完成）
   类型: 文档
@@ -29,25 +29,25 @@
   结果: REVIEWED
   证据: docs/reviews/2026-11-13-agent-connections-planning-review.md
 
-- [ ] T-202 核验实际接口并冻结首版协议清单
+- [x] T-202 核验实际接口并冻结首版协议清单
   类型: 文档
   依赖: T-201
   文件: docs/reviews/agent-connection-capabilities.md, src/adapters/, src/native-hermes.mjs, tools/hermes-gateway.py
   验收: 本机版本/启动参数/配置来源/可信身份及Hermes工具加载证据明确；未核验保留限制
   验证: 只读元数据和源码核验，不发模型任务、不自动安装
-  结果: 未执行
-  证据: 待生成
+  结果: REVIEWED
+  证据: docs/reviews/agent-connection-capabilities.md
 
-- [ ] T-203 连接契约、版本化存储与声明式导入
+- [x] T-203 连接契约、版本化存储与声明式导入
   类型: 开发
   依赖: T-202
   文件: src/agents/connection-contract.mjs, src/agents/connection-store.mjs, tests/agent-connections.test.mjs
   验收: CN-01/06/13/14/16；allowedRoles默认空且与能力分开；原子写、修订冲突、墓碑历史、无代码执行和凭证泄漏
-  验证: schema、并发编辑、中文路径、导入和迁移RED→GREEN
-  结果: 未执行
-  证据: 待生成
+  验证: schema、并发编辑、中文路径、声明式导入、损坏保护RED→GREEN；实际旧schema迁移/崩溃锁恢复归T-214
+  结果: PASS
+  证据: docs/reviews/2026-11-13-agent-connections-storage.md
 
-- [ ] T-204 静态候选发现与无模型接口探测
+- [/] T-204 静态候选发现与无模型接口探测
   类型: 开发
   依赖: T-203
   文件: src/agents/discovery.mjs, src/agents/probe.mjs, tests/agent-discovery.test.mjs, tests/agent-probe.test.mjs

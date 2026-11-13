@@ -21,3 +21,19 @@ test('持续替换失败不覆盖原记录，不无限重试并清理本次暂�
   assert.throws(()=>writeJson(file,{new:true}),/denied/);assert.ok(calls<=6);
   assert.deepEqual(JSON.parse(fs.readFileSync(file,'utf8')),{old:true});assert.deepEqual(fs.readdirSync(home),['state.json']);
 });
+
+test('暂存写盘中途失败仍保留原件并清理本次部分暂存文件',t=>{
+  const home=fs.mkdtempSync(path.join(os.tmpdir(),'agis-store-'));t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
+  const file=path.join(home,'state.json');writeJson(file,{old:true});
+  const originalWrite=fs.writeFileSync;
+  t.mock.method(fs,'writeFileSync',(target,content,...args)=>{
+    if(String(target).includes('.tmp-')) {
+      originalWrite(target,String(content).slice(0,4),...args);
+      throw Object.assign(new Error('disk full'),{code:'ENOSPC'});
+    }
+    return originalWrite(target,content,...args);
+  });
+  assert.throws(()=>writeJson(file,{new:true}),/disk full/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file,'utf8')),{old:true});
+  assert.deepEqual(fs.readdirSync(home),['state.json']);
+});
