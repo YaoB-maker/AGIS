@@ -151,3 +151,13 @@
 - 验证：客户端、连接和 HTTP 联合回归 `51/51`；完整 `npm test` `642/642`，0 失败/取消/跳过，约 72 秒。真实 Chromium 完成新增、探测、保存、关闭重开读取、无重启新增第二个同协议 Agent、控制台 0 错误、375×600 键盘与溢出检查。真实 WebView2 使用 Runtime `157.0.4341.46` 完成新增、探测、保存、滚动和授权显示检查，官方 smoke 验证窗口、托盘、关闭隐藏与恢复。
 - 证据见 `docs/reviews/2026-11-13-agent-connections-ui.md`。本轮使用本地 fake Agent，不是真实 Claude/Codex 模型业务调用；未安装 Agent、未修改原生配置、未合并默认分支。
 - T-210 已在 TODO 勾选；下一实施入口为 T-211 动态连接无模型派发与持久回执。
+
+## 2026-11-13 — T-211 动态连接无模型派发与持久回执完成
+
+- 新增派发契约、持久存储和执行器。调用方只传任务目标、角色、connectionId/revision、路径、验收、依赖与预算；cwd 由主机补齐，`launch`、`adapterId`、`sessionId`、`model` 等启动字段在启动前拒绝。连接经 T-208 冻结后，主机先持久化批次、快照、预算预留和 attempt，再解析指定 Driver。
+- 回执把 `accepted` 与最终 `succeeded/failed/execution_unknown/cancelled` 分开。同一 owner/requestId 同内容复用原回执，不同内容冲突；事件 cursor 单调保存。重启时，已持久化 attempt 的任务转 `execution_unknown` 并保守计入预算，不重复调用业务 Agent；尚未启动的 queued 批次可恢复一次。
+- ACP 权限未决进入 `waiting_user`，持久化原生 session/turn、promptId 与 generation。回应只接受当前 attempt、有效代次和匹配绑定，主机补齐原生 ID；回应意图先落盘再调用 Driver，同 responseId 同内容复用、不同内容冲突。权限回应后等待原回合完成，并关闭句柄。
+- TDD 暴露并修复：权限 `user_request` 被轮询与终态读取重复持久化；最终回归断言每个事件恰好一条。Windows 临时目录清理加入有界重试，fake ACP 子进程释放后不再阻塞清理。
+- 验证：派发契约、派发和 ACP 联合 `26/26`；最终完整 `npm test` `652/652`，0 失败、取消、跳过，约 64 秒。仅证明本地 fake Agent、组件与重启快照行为；未调用真实 Agent 模型，未安装 Agent，未修改原生配置。
+- 仍保留边界：`waiting_user` 后 continuation 由 ACP 请求超时约束，尚无独立任务级 deadline；T-212 必须覆盖父停止传播、等待后的累计预算、跨入口项目写租约和未知执行不解锁。真实 ACP 账户、权限和业务成果归 T-218。
+- T-211 已在 TODO 勾选；下一实施入口为 T-212 父子调度、停止、写租约和累计预算。本轮不合并默认分支。

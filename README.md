@@ -1,6 +1,6 @@
 # AGIS —— Agent Guild Intelligence System
 
-> 当前后续开发入口：[客户端添加 Agent、自动检测与通用调用计划](docs/superpowers/plans/2026-11-13-agent-connections.md)、[设计补充](docs/superpowers/specs/2026-11-13-agent-connections-design.md)、[任务状态](TODO.md)、[10Router运行模式分析](docs/reviews/2026-11-13-10router-runtime-analysis.md)。连接契约、存储、静态发现、无模型探测、通用 ACP、Codex app-server、Claude 结构化 CLI fake 驱动、动态目录/冻结快照、可信连接 HTTP API 及客户端管理入口已通过本地组件、Chromium 和 WebView2 fake Agent 验证；真实 Agent 业务调用与原会话闭环尚未完成；下文描述现有工作台基线。
+> 当前后续开发入口：[客户端添加 Agent、自动检测与通用调用计划](docs/superpowers/plans/2026-11-13-agent-connections.md)、[设计补充](docs/superpowers/specs/2026-11-13-agent-connections-design.md)、[任务状态](TODO.md)、[10Router运行模式分析](docs/reviews/2026-11-13-10router-runtime-analysis.md)。连接契约、存储、静态发现、无模型探测、通用 ACP、Codex app-server、Claude 结构化 CLI fake 驱动、动态目录/冻结快照、可信连接 HTTP API、客户端管理入口及动态连接派发已通过本地组件、Chromium 和 WebView2 fake Agent 验证；派发意图、预算预留和回应先持久化，ACP 权限等待/回应和重启未知态已有回归；真实 Agent 业务调用、父子停止与原会话闭环尚未完成；下文描述现有工作台基线。
 
 连接目录只返回 Agent 的公开能力、授权角色和证据状态，不返回原始启动环境或凭证引用。协议由驱动注册表解析，同协议的新 Agent 只需新增连接数据；任务快照固定 connectionId、revision、Driver 版本、连接契约和指纹。模型网关与 MCP 工具服务保留分类，不会因存在接口而获得 execute/verify。客户端现可发现、手动输入命令或 URL、导入声明式连接描述，并在保存前完成元数据探测；编辑、禁用、删除和重启读取均使用持久连接档案。当前证据使用本地 fake Agent，真实连接握手、业务调用和原会话闭环归 T-211 至 T-219。
 

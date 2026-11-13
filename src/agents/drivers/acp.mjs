@@ -178,8 +178,10 @@ function updateEvents(message,handle) {
 }
 function permissionEvent(message,handle) {
   const promptId=`permission-${++handle.generation}`;
+  const active=handle.activePrompts.get(message.params?.sessionId);
   const event={type:'user_request',requestId:message.id,promptId,generation:handle.generation,
     kind:'approval',sessionId:message.params?.sessionId,
+    turnId:active?.turnId??null,
     toolCall:message.params?.toolCall??null,
     choices:(message.params?.options??[]).map(option=>({id:option.optionId,name:option.name,kind:option.kind}))};
   handle.pendingServerRequestIds.set(promptId,message.id);
@@ -189,6 +191,19 @@ function permissionEvent(message,handle) {
 function push(handle,event) {
   const {nativeRequestId,...publicEvent}=event;
   handle.events.push({...publicEvent,eventId:++handle.eventId});
+}
+function waitForTurnCompletion(handle,run) {
+  if(run?.terminal?.status!=='waiting_user'||!run.continuation) return Promise.resolve(run);
+  return run.continuation.then(outcome=>{
+    const terminal=outcome?.terminal??null;
+    handle.notificationPump=null;
+    handle.promptController=null;
+    if(terminal) push(handle,terminal);
+    return {...run,terminal};
+  });
+}
+function waitForContinuation(handle,continuation) {
+  return continuation;
 }
 async function waitNotification(handle,timeoutMs) {
   try {return await handle.transport.next({timeoutMs});}
@@ -257,38 +272,59 @@ export function createAcpDriver() {
       handle.promptController=promptController;
       const terminalPromise=handle.transport.request('session/prompt',{sessionId:nativeSessionId,prompt},
         {signal:promptController.signal,timeoutMs:120000});
+      const completion=terminalPromise.then(result=>{
+        const cancelled=result.stopReason==='cancelled';
+        const terminal={type:'terminal',status:cancelled?'cancelled':'completed',
+          stopReason:result.stopReason??null,turnId};
+        if(!cancelled) push(handle,terminal);
+        handle.activePrompts.delete(nativeSessionId);
+        return {terminal};
+      },error=>{
+        let terminal;
+        if(handle.activePrompts.has(nativeSessionId)) {
+          handle.activePrompts.delete(nativeSessionId);
+          terminal={type:'terminal',status:error.code==='-32010'?'failed':
+            error.code==='transport_closed'?'interrupted':'unknown',
+            reasonCode:error.code??'prompt_failed',turnId};
+          push(handle,terminal);
+        } else {
+          terminal=handle.events.findLast(event=>event.type==='terminal'&&event.turnId===turnId);
+        }
+        return {error,terminal};
+      });
+      handle.promptCompletion=completion;
       handle.notificationPump=pumpUntil(handle,()=>handle.processClosed||!handle.activePrompts.has(nativeSessionId),120000)
         .catch(error=>{
           if(error.code!=='cancelled'&&error.code!=='transport_closed'&&error.code!=='timeout') throw error;
         });
-      const result=await terminalPromise.catch(error=>({error}));
+      const permission=await Promise.race([
+        (async()=>{
+          while(handle.activePrompts.has(nativeSessionId)&&!handle.processClosed) {
+            const pending=handle.events.findLast(event=>event.type==='user_request'&&event.turnId===turnId);
+            if(pending) return pending;
+            await new Promise(resolve=>setTimeout(resolve,10));
+          }
+          return null;
+        })(),
+        completion.then(()=>null),
+      ]);
+      if(permission) {
+        const completionOutcome=completion;
+        handle.waitingContinuation=completionOutcome;
+        return {nativeSessionId,nativeTurnId:turnId,
+          terminal:{type:'terminal',status:'waiting_user',turnId,
+            promptId:permission.promptId,generation:permission.generation},
+          continuation:completionOutcome};
+      }
+      const result=await completion;
       const pump=handle.notificationPump;
-      promptController.abort(driverError('completed','Prompt settled'));
       await Promise.race([pump.catch(()=>{}),new Promise(resolve=>setTimeout(resolve,500))]);
       handle.notificationPump=null;
       handle.promptController=null;
       if(result?.error) {
-        if(handle.activePrompts.has(nativeSessionId)) {
-          handle.activePrompts.delete(nativeSessionId);
-          const terminal={type:'terminal',status:result.error.code==='-32010'?'failed':
-            result.error.code==='transport_closed'?'interrupted':'unknown',
-            reasonCode:result.error.code??'prompt_failed',turnId};
-          push(handle,terminal);
-          return {nativeSessionId,nativeTurnId:turnId,terminal};
-        }
-        const terminal=handle.events.findLast(event=>event.type==='terminal'&&event.turnId===turnId);
-        return {nativeSessionId,nativeTurnId:turnId,terminal};
+        return {nativeSessionId,nativeTurnId:turnId,terminal:result.terminal};
       }
-      const cancelled=result.stopReason==='cancelled';
-      const terminal={type:'terminal',status:cancelled?'cancelled':'completed',
-        stopReason:result.stopReason??null,turnId};
-      if(!cancelled) {
-        push(handle,terminal);
-        handle.activePrompts.delete(nativeSessionId);
-        return {nativeSessionId,nativeTurnId:turnId,terminal};
-      }
-      handle.activePrompts.delete(nativeSessionId);
-      return {nativeSessionId,nativeTurnId:turnId,terminal};
+      return {nativeSessionId,nativeTurnId:turnId,terminal:result.terminal};
     },
     async read(handle,{cursor=0}={}) {
       return {events:handle.events.filter(event=>event.eventId>cursor),cursor:handle.eventId,gap:false,
@@ -298,7 +334,8 @@ export function createAcpDriver() {
       const permission=handle.permissions.get(promptId);
       if(!permission||permission.event.sessionId!==sessionId||permission.event.generation!==generation)
         throw driverError('stale_permission','Permission request or generation is stale');
-      const option=permission.event.choices.find(choice=>choice.id===answer);
+      const optionId=answer&&typeof answer==='object'?answer.id:answer;
+      const option=permission.event.choices.find(choice=>choice.id===optionId);
       if(!option) throw driverError('invalid_response','Response is not an offered option');
       const response={outcome:{outcome:'selected',optionId:option.id}};
       const nativeRequestId=permission.message?.id??handle.pendingServerRequestIds.get(promptId)??permission.event.requestId;
@@ -306,7 +343,15 @@ export function createAcpDriver() {
       handle.transport.respond(nativeRequestId,response);
       handle.pendingServerRequestIds.delete(promptId);
       handle.permissions.delete(promptId);
-      return {accepted:true,promptId,generation};
+      const completion=handle.promptCompletion;
+      if(!completion) return {accepted:true,promptId,generation};
+      const continuation=handle.waitingContinuation;
+      const outcome=continuation?await waitForContinuation(handle,continuation):await completion;
+      handle.waitingContinuation=null;
+      return {accepted:true,promptId,generation,terminal:outcome?.terminal??null};
+    },
+    async continue(handle,run) {
+      return waitForTurnCompletion(handle,run);
     },
     async cancel(handle,{sessionId}) {
       handle.transport.notify('session/cancel',{sessionId});

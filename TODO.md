@@ -1,6 +1,6 @@
 # AGIS 开发任务（客户端 Agent 接入与通用调用）
 
-版本0.11（文档修订号），2026-11-13。唯一开发任务状态源；业务运行状态仍以.agis结构化记录为准。本版T-201～T-219共19项；T-201至T-210完成，下一项为T-211。旧T-001/T-101仅保留文档完成事实，旧待办原样归档到[历史清单](docs/archive/2026-11-12-hermes-dispatch-todo.md)；映射见[当前实施计划](docs/superpowers/plans/2026-11-13-agent-connections.md)。
+版本0.12（文档修订号），2026-11-13。唯一开发任务状态源；业务运行状态仍以.agis结构化记录为准。本版T-201～T-219共19项；T-201至T-211完成，下一项为T-212。旧T-001/T-101仅保留文档完成事实，旧待办原样归档到[历史清单](docs/archive/2026-11-12-hermes-dispatch-todo.md)；映射见[当前实施计划](docs/superpowers/plans/2026-11-13-agent-connections.md)。
 
 - [x] T-001 旧可靠交付方案基线审查（历史完成）
   类型: 文档
@@ -110,14 +110,14 @@
   结果: PASS（客户端、HTTP、真实Chromium/WebView2 fake Agent）
   证据: docs/reviews/2026-11-13-agent-connections-ui.md
 
-- [ ] T-211 动态连接无模型派发与持久回执
+- [x] T-211 动态连接无模型派发与持久回执
   类型: 开发
   依赖: T-208, T-209
   文件: src/dispatch-contract.mjs, src/dispatch.mjs, src/dispatch-store.mjs, tests/dispatch-contract.test.mjs, tests/dispatch.test.mjs
   验收: HD-01/03/04/05；HC-01/02/03/07；plannerCalls=0，同请求不重复派发；任务级回应绑定/幂等和回执查询
   验证: 非法归属/路径/修订/依赖/预算、幂等四窗口和结构化结果测试
-  结果: 未执行
-  证据: 待生成
+  结果: PASS（本地fake Agent；全量回归652/652）
+  证据: docs/reviews/2026-11-13-agent-dispatch.md
 
 - [ ] T-212 父子调度、停止、写租约和累计预算
   类型: 开发

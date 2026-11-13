@@ -67,7 +67,8 @@ test('权限回应只来自仍有效的原生请求，旧代次拒绝',{timeout:
   await assert.rejects(driver.respond(handle,{...request,generation:request.generation-1,answer:'allow-once'}),/generation|stale/i);
   const receipt=await driver.respond(handle,{...request,answer:'allow-once'});
   assert.equal(receipt.accepted,true);
-  assert.equal((await run).terminal.status,'completed');
+  const continued=await driver.continue(handle,await run);
+  assert.equal(continued.terminal.status,'completed');
 });
 
 test('取消只有ACK但进程仍在时必须保持running，终态不可伪造',{timeout:15000},async t=>{
