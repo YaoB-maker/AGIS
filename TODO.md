@@ -20,13 +20,13 @@
   结果: REVIEWED
   证据: docs/reviews/2026-11-12-hermes-dispatch-planning-review.md
 
-- [/] T-201 客户端接入计划、来源与发布
+- [x] T-201 客户端接入计划、来源与发布
   类型: 文档
   依赖: T-101
   文件: docs/superpowers/specs/2026-11-13-agent-connections-design.md, docs/superpowers/plans/2026-11-13-agent-connections.md, docs/reviews/2026-11-13-agent-interface-research.md, TODO.md, PROJECT_STATE.md, DEVLOG.md
   验收: CN-01至16和HD/HC/旧FR/R覆盖；独立文档审查及GitHub文档发布
   验证: 内容与一致性审查、接力/链接/格式检查、远端内容比对
-  结果: 文档REVIEWED，待GitHub发布
+  结果: REVIEWED
   证据: docs/reviews/2026-11-13-agent-connections-planning-review.md
 
 - [ ] T-202 核验实际接口并冻结首版协议清单

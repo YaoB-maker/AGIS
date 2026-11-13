@@ -25,6 +25,10 @@
 
 ## 发布
 
-目标分支codex/agent-connections-plan-20261113。GitHub连接器已读取基线；当前尚未发布。Git CLI网络读取遇schannel凭据错误，本地分支创建遇.git写入权限；将用连接器发布文档，不改原远端分支。
+已通过GitHub连接器发布到[codex/agent-connections-plan-20261113](https://github.com/YaoB-maker/AGIS/tree/codex/agent-connections-plan-20261113)，首发提交[39b9e23](https://github.com/YaoB-maker/AGIS/commit/39b9e23b0d6655d37966236bd2f65b82f85d00f3)，以22339dd为父提交，只包含9份文档更新。
 
-文档审查结果：REVIEWED；GitHub发布待完成。未执行产品测试、真实Agent协议握手或模型任务；本轮源码只读核对、CLI帮助和官方文档不是业务验收。Mermaid仅检查源码，未做浏览器渲染验收。
+首发后通过fetch_file逐份读取9份远端文件，9/9与已审查本地内容精确相等。随后补记本次发布事实和T-201完成状态；最终远端核对保存在本工作台.agis/agent-connections-plan-20261113/publication.json，不提交运行状态。
+
+Git CLI网络读取遇schannel凭据错误，本地分支创建遇.git写入权限，因此使用连接器发布；本地分支不变且未创建本地提交，原远端快照和默认分支未合并/覆盖。
+
+文档审查结果：REVIEWED；GitHub首发与9份内容比对通过。未执行产品测试、真实Agent协议握手或模型任务；本轮源码只读核对、CLI帮助和官方文档不是业务验收。Mermaid仅检查源码，未做浏览器渲染验收。
