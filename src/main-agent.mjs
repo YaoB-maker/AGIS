@@ -14,6 +14,7 @@ import { taskBaseId } from './contract.mjs';
 import { initialRoleCandidate, runRoleWithRelay } from './model-relay.mjs';
 import { collectModelInventory } from './model-inventory.mjs';
 import { loadRoutingConfig } from './model-routing.mjs';
+import {createControllerBudget} from './agent-budget.mjs';
 
 const SYSTEM = `你是 AGIS 的 Hermes 主 Agent。你负责理解用户、制定任务计划、分析结果、积累经验。实际执行、范围检查和独立验收由 AGIS 主机完成。
 你可以使用 memory、skills、session_search 记住已经证实的信息；不要把推测存成事实，不要把失败存成成功经验。
@@ -150,7 +151,7 @@ export function createMainAgent({
   let decisionQueue=Promise.resolve();
   const remember=(role,content)=>{history.push({role,content:String(content).slice(0,12000)});while(history.length>12)history.shift();writeJson(historyFile,history);};
 
-  async function decide(message,emit,signal,env,policy,inputs,routingConfig,onRelayLedger) {
+  async function decide(message,emit,signal,env,policy,inputs,routingConfig,onRelayLedger,controllerWorkId) {
     const started=Date.now();let timer,lastTool=null,metrics={},planned=false,stage='preparing_context',agentStartedAt=null;
     const progress=stage=>emit({type:'progress',stage,elapsedMs:Date.now()-started,lastTool,...metrics});
     progress('preparing_context');
@@ -159,6 +160,12 @@ export function createMainAgent({
       const request=buildPlanningRequest({policyRules:policy.rulesText,system:SYSTEM,context:{...context,activeRun:active},history,message,attachments:inputs});
       metrics={...request.metrics,contextPreparationMs:Date.now()-started};stage='starting_agent';progress(stage);
       timer=setInterval(()=>progress(stage),Math.max(5,planningHeartbeatMs));timer.unref?.();
+      const relayBudget=createControllerBudget({
+        cwd,
+        controllerWorkId,
+        maxCalls: 100,
+        maxActiveMs: policy.limits?.jobBudgetMs ?? 24 * 60 * 60 * 1000,
+      });
       const relay=await runRelay({role:'main',initialCandidate:initialRoleCandidate('main',env),config:routingConfig,signal,inventory:()=>collectInventory({cwd,config:routingConfig,env}),onRelay:event=>emit(event),onRelayLedger,invoke:async candidate=>{const toolEvents=[];
       const response=await runMain({prompt:request.prompt,cwd,signal,env,snapshotEnv:true,purpose:'decide',model:candidate.modelId,onEvent:event=>{
         if(event.type==='system'&&event.subtype==='init'){agentStartedAt=Date.now();metrics.agentStartupMs=agentStartedAt-started-metrics.contextPreparationMs;stage='waiting_model';progress(stage);}
@@ -170,7 +177,7 @@ export function createMainAgent({
         if(event.type==='tool_result'){
           stage='waiting_model';emit({type:'log',text:'工具完成：'+(lastTool || 'tool')});progress(stage);
         }
-      }});
+      },claimRelay:input=>relayBudget.claimRelay(input)});
         return toolEvents.length?{...response,toolEvents}:response;
       }});
       const response=relay.result;
@@ -180,7 +187,7 @@ export function createMainAgent({
     } finally { clearInterval(timer);progress(planned?'planned':'planning_failed'); }
   }
 
-  async function handle(message,emit=()=>{},{signal,retryRunId,sourceJobId,deadline,policy=policySnapshot(),attachments=[]}={}) {
+  async function handle(message,emit=()=>{},{signal,jobId,retryRunId,sourceJobId,deadline,policy=policySnapshot(),attachments=[]}={}) {
     let inputs=resolveUploads(cwd,attachments.map(a=>a.id),attachments);
     const env={...process.env,...settingsEnv(cwd)};
     message=String(message||'').trim();
@@ -193,7 +200,8 @@ export function createMainAgent({
     const recordMainRelay=entry=>{if(entry?.relayId)mainRelayUpdates.set(entry.relayId,entry);};
     let resolved;
     try {
-      const pending=decisionQueue.catch(()=>{}).then(()=>{remember('user',message);signal?.throwIfAborted();return retryRunId?{decision:{action:'retry',runId:retryRunId},response:{},relay:{relays:[],relayLedger:[],stoppedReason:null}}:decide(message,emit,signal,env,policy,inputs,routingConfig,recordMainRelay);});
+      const controllerWorkId=jobId||`main:${crypto.randomUUID()}`;
+      const pending=decisionQueue.catch(()=>{}).then(()=>{remember('user',message);signal?.throwIfAborted();return retryRunId?{decision:{action:'retry',runId:retryRunId},response:{},relay:{relays:[],relayLedger:[],stoppedReason:null}}:decide(message,emit,signal,env,policy,inputs,routingConfig,recordMainRelay,controllerWorkId);});
       decisionQueue=pending;
       resolved=await pending;
       signal?.throwIfAborted();
@@ -218,7 +226,7 @@ export function createMainAgent({
       let outcome;
       try {
         // 目前 worker 共用一个工作目录，串行修改才能让逐任务边界取证成立。
-        outcome=await run({goal:decision.goal,cwd,adapter:'auto',taskPlan:tasks,concurrency:1,signal,policy,routingConfig,modelInventory:()=>collectInventory({cwd,config:routingConfig,env}),attachments:inputs.map(a=>a.id),attachmentSnapshot:inputs.map(({textExcerpt,...meta})=>meta),sourceRunId:decision.action==='retry'?decision.runId:null,emit:event=>{if(event.runId)active.runId=event.runId;emit(event);}});
+        outcome=await run({goal:decision.goal,cwd,adapter:'auto',taskPlan:tasks,concurrency:1,signal,policy,routingConfig,modelInventory:()=>collectInventory({cwd,config:routingConfig,env}),attachments:inputs.map(a=>a.id),attachmentSnapshot:inputs.map(({textExcerpt,...meta})=>meta),sourceRunId:decision.action==='retry'?decision.runId:null,controllerWorkId,emit:event=>{if(event.runId)active.runId=event.runId;emit(event);}});
         mergeRelayLedger(outcome.runCtx.dir,[...mainRelayUpdates.values()]);
         writeJson(path.join(outcome.runCtx.dir,'main-agent.json'),{name:'hermes',sessionId:resolved.response.sessionId || null,goal:decision.goal,plannedTaskIds:tasks.map(t=>t.id),sourceRunId:decision.action==='retry'?decision.runId:null,relays:resolved.relay?.relays||[],relayLedger:resolved.relay?.relayLedger||[],relayStoppedReason:resolved.relay?.stoppedReason||null});
         remember('assistant',outcome.summary);

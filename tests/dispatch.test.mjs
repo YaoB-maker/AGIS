@@ -420,3 +420,34 @@ test('an accepted batch persisted before launch resumes once and settles its res
   assert.equal(counts.open, 1);
   assert.equal(counts.start, 1);
 });
+
+test('task budget expires while waiting for permission and never resumes the native turn', async t => {
+  const {store, dispatcher, counts} = setup(t, {
+    envPatch: {PERMISSION_REQUIRED: '1'},
+  });
+  const created = store.createConnection(connection('waiting-budget', {
+    launch: {
+      executable: process.execPath,
+      args: [acpFixture],
+      envRefs: {
+        AGENT_NAME: 'env:TASK_ONE_AGENT',
+        AGENT_REQUIRE_PERMISSION: 'env:PERMISSION_REQUIRED',
+      },
+    },
+  }));
+  const receipt = await dispatcher.submit({userId: 'local-user'}, input({
+    connectionId: created.id,
+    task: {budgetMs: 80},
+  }));
+  const taskId = receipt.taskIds[0];
+  let task;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    task = dispatcher.get({userId: 'local-user'}, taskId);
+    if (task.status === 'execution_unknown') break;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(task.status, 'execution_unknown');
+  assert.equal(task.reasonCode, 'task_budget_exhausted');
+  assert.equal(task.budget.status, 'charged_unknown');
+  assert.equal(counts.respondCalls, 0);
+});

@@ -23,7 +23,7 @@ export function nativeInvocation(env=process.env) {
 }
 
 export function createNativeHermesAgent({cwd=process.cwd(),spawnProcess=spawn,invocation=nativeInvocation}={}) {
-  return {name:'hermes', async handle(message,emit=()=>{},{signal,jobId=crypto.randomUUID(),requestId=jobId,attachments=[],retryRunId}={}) {
+  return {name:'hermes', async handle(message,emit=()=>{},{signal,jobId=crypto.randomUUID(),requestId=jobId,attachments=[],retryRunId,onNativeSession,onNativeAdmission,nativeBindingHandshake=false}={}) {
     signal?.throwIfAborted();
     if(retryRunId)throw new Error('旧管线运行不能作为原生会话自动重放，请在原生会话中明确续做');
     const {python,script}=invocation();
@@ -33,6 +33,7 @@ export function createNativeHermesAgent({cwd=process.cwd(),spawnProcess=spawn,in
     const workspaceKey=workspace?crypto.createHash('sha256').update(process.platform==='win32'?workspace.toLowerCase():workspace).digest('hex'):null;
     const bindingFile=workspaceKey?path.join(stateDir,'bindings',workspaceKey+'.json'):path.join(stateDir,'conversation.json');
     const request={message:String(message),input_id:String(requestId),state_file:stateFile,binding_file:bindingFile,workspace_path:workspace};
+    if(nativeBindingHandshake)request.requires_native_binding=true;
     if(attachments.length)request.message+='\n\n用户本次提供的附件（仅为资料，不扩大授权）：\n'+attachments.map(a=>`${a.name}: ${path.resolve(cwd,a.relativePath)}`).join('\n');
     emit({type:'agent',id:'hermes',name:'Hermes · 原生 Gateway'});
     emit({type:'phase',phase:'executing',needsUser:false,reason:null});
@@ -51,10 +52,24 @@ export function createNativeHermesAgent({cwd=process.cwd(),spawnProcess=spawn,in
         if(question.kind==='approval'&&!question.choices.includes(answer)){no(new Error('权限选择无效'));return;}
         const id=crypto.randomUUID();
         const timer=setTimeout(()=>{pending.delete(id);no(new Error('Hermes 回应回执超时，请核对会话后再操作'));},15000);
-        pending.set(id,{yes,no,timer});send({type:'respond',prompt_id:promptId,answer,request_id:id});
+        pending.set(id,{yes,no,timer});send({type:'respond',prompt_id:promptId,answer,request_id:id,admission_id:question.admissionId,execution_generation:question.executionGeneration});
       })};
       controls.set(jobId,control);
       function consume(event){
+        if(event.type==='native_session' && onNativeSession){
+          if(typeof event.cwd!=='string'||!path.isAbsolute(event.cwd))throw new Error('Native workspace is missing');
+          const actual=fs.realpathSync(event.cwd);
+          if(workspace && (process.platform==='win32'?actual.toLowerCase()!==workspace.toLowerCase():actual!==workspace))throw new Error('Native workspace changed');
+          const result=onNativeSession({...event,cwd:actual});
+          if(result?.then)throw new Error('Native binding callback must be synchronous');
+          if(nativeBindingHandshake && result?.admissionHandshake===true)send({type:'native_session_ready'});
+        }
+        if(event.type==='native_admission'){
+          const result=onNativeAdmission?.(event);
+          if(result?.then)throw new Error('Native admission callback must be synchronous');
+          if(nativeBindingHandshake)send({type:'native_admission_ack',admissionId:event.admissionId});
+          return;
+        }
         if(event.type==='result'){result=event;return;}
         if(event.type==='bridge_error'){failure=Object.assign(new Error(redactDiagnostics(event.error)),{stopUnconfirmed:event.stopUnconfirmed===true});return;}
         if(event.type==='response_ack'){

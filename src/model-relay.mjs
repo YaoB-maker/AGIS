@@ -138,6 +138,7 @@ export async function runRoleWithRelay({
   usedCandidateIds = [],
   onRelay = () => {},
   onRelayLedger = () => {},
+  claimRelay,
   signal,
 } = {}) {
   if (typeof invoke !== 'function') throw new Error('invoke 必须是函数');
@@ -240,6 +241,37 @@ export async function runRoleWithRelay({
     relayLedger.push(stopped);
     await onRelayLedger(stopped);
     return { result, candidate, relays, relayLedger, stoppedReason: selection.reason };
+  }
+  if (typeof claimRelay === 'function') {
+    const claim = await claimRelay({
+      role,
+      candidateId: selection.candidate.candidateId,
+    });
+    if (claim?.accepted !== true) {
+      const stopped = relayEvent({
+        role,
+        from: initialCandidate,
+        to: null,
+        sequence: 1,
+        decision: 'stopped',
+        status: 'stopped',
+        selectionReason: selection.reason,
+        excluded: selection.excluded,
+        failureCategory: 'balance',
+      });
+      stopped.outcome = {
+        reason: '当前工作该角色已使用接力机会，候选别名不能再次接力',
+      };
+      relayLedger.push(stopped);
+      await onRelayLedger(stopped);
+      return {
+        result,
+        candidate,
+        relays,
+        relayLedger,
+        stoppedReason: stopped.outcome.reason,
+      };
+    }
   }
   if (signal?.aborted) {
     return { result, candidate, relays, relayLedger, stoppedReason: '用户已停止，未启动模型接力' };

@@ -19,6 +19,7 @@ import { ADAPTERS } from "./adapters/registry.mjs";
 import { loadRoutingConfig, relayDecision, selectModelCandidate } from "./model-routing.mjs";
 import { collectModelInventory } from "./model-inventory.mjs";
 import {snapshot as takeFilesSnapshot,checkBoundary} from './guard.mjs';
+import {createControllerBudget} from './agent-budget.mjs';
 
 function freezeRoutingConfig(config) {
   Object.freeze(config.fundingOrder);
@@ -76,7 +77,7 @@ function sourceForAdapter(adapterId) {
 export async function runPipeline({ goal, cwd, adapter = 'auto', concurrency = 2, doVerify = true,
   plannerAdapter, verifierAdapter, taskPlan, signal, attachments=[], attachmentSnapshot=[], policy = policySnapshot(), sourceRunId, log = () => {}, emit = () => {},
   routingConfig, modelInventory, adapterRunners = {}, maxTaskBudgetMs=180000, preflight,
-  verificationMode='identity', verificationChecks }) {
+  verificationMode='identity', verificationChecks, controllerWorkId }) {
   if(!Number.isSafeInteger(maxTaskBudgetMs)||maxTaskBudgetMs<1||maxTaskBudgetMs>policy.limits.jobBudgetMs)throw new Error('任务预算超过主机整项预算');
   if(!['identity','session'].includes(verificationMode))throw new Error('不支持的验收模式');
   const resolvedVerifierAdapter = verifierAdapter || process.env.AGIS_VERIFIER || 'claude';
@@ -100,6 +101,13 @@ export async function runPipeline({ goal, cwd, adapter = 'auto', concurrency = 2
   if (adapterId === 'auto') adapterId = (await pickAdapter({ tag: 'general' }))?.id || 'claude';
   checkAbort();
   const runCtx = createRun({ goal, adapter: adapterId, concurrency, cwd });
+  const controllerId = controllerWorkId || runCtx.id;
+  const controllerBudget = createControllerBudget({
+    cwd,
+    controllerWorkId: controllerId,
+    maxCalls: 100,
+    maxActiveMs: policy.limits?.jobBudgetMs ?? 24 * 60 * 60 * 1000,
+  });
   writeJson(path.join(runCtx.dir,'mandate.json'),{policy,sourceRunId:sourceRunId||null,attachments,attachmentSnapshot,cwd,goal,tasks:suppliedTasks});
   const routingDir = path.join(runCtx.dir, 'routing');
   const relayEvidence = [];
@@ -288,6 +296,24 @@ export async function runPipeline({ goal, cwd, adapter = 'auto', concurrency = 2
           status: 'stopped',
           taskId: task.id,
           reason: `${selection.reason}${snapshot?.warnings?.length ? `；库存提示：${snapshot.warnings.join('；')}` : ''}`,
+          selectionReason: selection.reason,
+          excluded: selection.excluded,
+          failureCategory: 'balance',
+          fromAdapterId: task.adapterId,
+          observedChanges,
+        });
+        continue;
+      }
+      const claim = controllerBudget.claimRelay({
+        role: 'execute',
+        candidateId: selection.candidate.candidateId,
+      });
+      if (claim.accepted !== true) {
+        recordRelayDecision({
+          decision: 'stopped',
+          status: 'stopped',
+          taskId: task.id,
+          reason: '当前工作执行角色已使用接力机会，候选别名不能再次接力',
           selectionReason: selection.reason,
           excluded: selection.excluded,
           failureCategory: 'balance',
@@ -518,6 +544,30 @@ export async function runPipeline({ goal, cwd, adapter = 'auto', concurrency = 2
       return {
         ...first,
         reason: `验收器余额不足，且没有可用的独立验收候选：${selection.reason}`,
+        incomplete: true,
+        relayUsed: false,
+      };
+    }
+    const claim = controllerBudget.claimRelay({
+      role: 'verify',
+      candidateId: selection.candidate.candidateId,
+    });
+    if (claim.accepted !== true) {
+      recordRelayDecision({
+        decision: 'stopped',
+        status: 'stopped',
+        role: 'verify',
+        taskId: task.id,
+        reason: '当前工作验收角色已使用接力机会，候选别名不能再次接力',
+        selectionReason: selection.reason,
+        failureCategory: 'balance',
+        fromAdapterId: resolvedVerifierAdapter,
+        from: initial,
+        observedChanges: result?.evidence?.observedChanges || [],
+      });
+      return {
+        ...first,
+        reason: '当前工作验收角色已使用接力机会，候选别名不能再次接力',
         incomplete: true,
         relayUsed: false,
       };

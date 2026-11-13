@@ -1,6 +1,6 @@
 # AGIS 项目状态卡
 
-- 当前阶段：T-201至T-211完成，下一项为T-212 父子调度、停止、写租约和累计预算。用户要求将发现与进度上传GitHub独立分支；不合并默认分支。
+- 当前阶段：T-201至T-213完成本地验收，代码与记录同步到codex/agent-connections-implementation-20261113；下一项T-214。同步以279d614为父提交，发布副本完整691/691通过。
 - 用户来源：2026-11-13要求确认各 Agent 接口、未来从客户端添加并自动检测；明确要求先做实施计划并上传 GitHub。
 - 项目根目录：当前 AGIS 仓库；状态、连接档案及运行证据仍只存本工作台。
 - 源码/文档基线：22339ddf769c6bb0e02b4360ddece039227a5318；此前产品快照cba89e3保留。
@@ -9,13 +9,13 @@
 - 规则：AGENTS.md；SHA256 37AD45603C473C9BC2F9B89967079F72C8CF9633B72CC8D7EC105FB0F761038A。
 - 需求依据：[客户端接入设计补充](docs/superpowers/specs/2026-11-13-agent-connections-design.md)优先；[11月12日设计](docs/superpowers/specs/2026-11-12-hermes-dispatch-design.md)的Hermes职责、HD/HC和[原需求](docs/AGIS-开发需求文档-2026-11-11.md)未修订FR保留。
 - 当前计划：[客户端接入实施计划](docs/superpowers/plans/2026-11-13-agent-connections.md)；[接口调研](docs/reviews/2026-11-13-agent-interface-research.md)区分官方能力、本机版本与未实测项；[10Router运行模式分析](docs/reviews/2026-11-13-10router-runtime-analysis.md)记录可复用分层。
-- 任务状态源：TODO.md；T-201至T-211完成。最新完整回归652/652，0失败/取消/跳过，约64秒；T-211派发、ACP、契约联合回归26/26。动态连接派发、持久回执、ACP权限等待与回应已用本地fake Agent验证；真实Claude/Codex模型业务调用和原Hermes会话回传仍未完成。
+- 任务状态源：TODO.md；T-213联合17/17，Python Gateway协议11/11、原admission检查19/19；最终完整回归691/691，0失败/取消/跳过；独立审查两项P2修复并复核关闭。
 - 目标架构：客户端管理连接数据；ACP stdio优先，Codex原生RPC及Claude结构化CLI补齐；Hermes主控继续现有Gateway。MCP工具方向与模型网关分类分开。
 - 技术栈：Node>=20 ESM、Python bridge、JSON、WebView2；首版不默认新增运行依赖，安装/启用方案需具体核验。
 - 如何运行：node agis.mjs web --no-open；本轮不启动/重启服务或Gateway。
-- 验证基线：历史最近npm test记录531通过、0失败（2026-11-12，54.6秒）；本轮仅文档，不复跑产品测试，不作为新功能证据。
-- 本轮验证：独立文档审查三项问题已补齐并复核关闭；接力21任务、链接/覆盖9文件/24相对链接/16CN/19新任务及格式检查通过；GitHub首发9份文件逐份精确比对通过。证据见docs/reviews/2026-11-13-agent-connections-planning-review.md。
-- 当前执行：下一项实现父子调度、停止、跨入口写租约和累计预算。动态派发入口只接收目标、角色、connectionId/revision、路径、验收、依赖和预算，cwd及驱动启动字段由主机补齐；连接快照、派发意图和预算先持久化再启动。`waiting_user` 回应绑定原生 session/turn 并由主机补齐，权限未决不冒充成功。T-212 将处理父停止传播、冲突写串行、未知执行不解锁，以及等待用户后的任务级预算边界。原 Hermes gui 不能透明附加 ACP editor MCP，原生插件还缺可信 admission 绑定，T-213 真实写入启用保持闸门。
+- 验证基线：本轮接续基线为远端279d614及既有T-212未提交代码，保留原始历史验证记录。
+- 本轮验证：见docs/reviews/2026-11-13-hermes-dynamic-tools.md；最终日志.agis/t213-20261113/final-test.log。真实Python薄客户端走两个本地stub，未调用真实模型或安装/启用插件。
+- 当前执行：原Hermes可信绑定、动态连接工具API、原工具结果回传、子任务UI回应及父停止传播已通过本地协议验证。默认连接授权为空；实际插件启用与真实模型闭环留T-218。下一项T-214处理恢复和迁移。
 - 真实验证条件：模型预算、临时目录、可信执行/验收身份和具体工具启用方式落实；OS重启单独约定窗口。A2A/WorkBuddy完整执行和自动安装为后续扩展。
 - 当前授权：用户要求把10Router发现与当前进度同步远端，并继续逐项实施。不自动改原生Agent配置/安装依赖；真实模型预算和OS重启仍按具体任务落实。
-- 最后更新：2026-11-13，北京时间，Codex；T-211完成，完整回归652/652。
+- 最后更新：2026-11-13，北京时间，Codex；T-213完成，完整回归691/691。

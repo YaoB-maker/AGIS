@@ -27,6 +27,9 @@ import { FUNDING_ORDER, RELAY_ROLES, loadRoutingConfig, saveRoutingConfig } from
 import { collectModelInventory } from '../model-inventory.mjs';
 import {createAgentConnectionsApi,handleAgentConnectionsApiError} from './agent-connections-api.mjs';
 import {guardErrorPayload,guardRequest} from './request-guard.mjs';
+import {createExecutionLeases} from '../execution-leases.mjs';
+import {createNativeToolRuntime} from '../native-tool-runtime.mjs';
+import {randomBytes} from 'node:crypto';
 
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -41,6 +44,7 @@ const MIME = {
 export function startServer({ port = 5180, host = "127.0.0.1", cwd = process.cwd(), createAgent = createChat,
   workspacePicker=pickWorkspace,
   projectOptions = {},
+  nativeDispatchOptions = {},
   createJobManager = createJobs,
   collectInventory = collectModelInventory,
   policySnapshot = async () => (await import('../policy.mjs')).policySnapshot(),
@@ -51,6 +55,9 @@ export function startServer({ port = 5180, host = "127.0.0.1", cwd = process.cwd
   let discovery;
   let projects,projectsError;
   let agentConnections;
+  let nativeTools;
+  const uiToken=randomBytes(32).toString('hex');
+  let leases;
   let restoring = false;
   const nativeHermes=createAgent===createChat && mainAgentInfo().id==='hermes';
   const submit = input => { if(projectsError)throw new Error('项目管理状态无法核验，已暂停写任务，请先修复项目管理记录');if (restoring) throw new Error('经验版本正在恢复，请稍后提交新工作'); if(projects?.projectBusy('default'))throw new Error('当前项目的长期目标正在执行，请等待或暂停目标');const job=jobs.submit(input);projects?.notifyIdle();return job; };
@@ -73,6 +80,11 @@ export function startServer({ port = 5180, host = "127.0.0.1", cwd = process.cwd
         if(error?.reasonCode)return json(error.statusCode||403,guardErrorPayload(error));
         throw error;
       }
+      if(url.pathname==='/api/dispatch/ui-session'){
+        if(req.method!=='GET'||(req.headers.origin&&req.headers.origin!==`http://${req.headers.host}`)||req.headers['sec-fetch-site']!=='same-origin')return json(403,{code:'user_context_required'});
+        return json(200,{token:uiToken});
+      }
+      if(nativeTools && await nativeTools.api.handle({req,url,json,readBody}))return;
       if(agentConnections&&/^\/api\/(?:agent-connections|agent-discovery|agent-probes)(?:\/|$)/.test(url.pathname)) {
         try {
           const handled=await agentConnections.handle({url,req,json,readJson:async()=>{
@@ -240,11 +252,15 @@ export function startServer({ port = 5180, host = "127.0.0.1", cwd = process.cwd
 
   return new Promise((resolve, reject) => {
     server.on("error", reject);
-    server.on("close",()=>{try{discovery?.close();jobs?.close();agentConnections?.close().catch(()=>{});projects?.close().catch(()=>{});}catch{}});
+    server.on("close",()=>{try{discovery?.close();jobs?.close();nativeTools?.close().catch(()=>{});agentConnections?.close().catch(()=>{});projects?.close().catch(()=>{});}catch{}});
     server.listen(port, host, () => {try{
-      const budgetedAgent=options=>{const agent=createAgent(options);return {...agent,handle:(...args)=>{if(projectsError)throw new Error('项目状态无法核验，写任务已暂停');return projects?withAgentBudget({invoke:projects.invokeLegacy},()=>agent.handle(...args)):agent.handle(...args);}};};
-      jobs=createJobManager({cwd,createAgent:budgetedAgent,...(nativeHermes?{budgetMs:null}:{})});
-      try{projects=createProjectManager({cwd,legacyBusy:()=>Boolean(jobs.isBusy?.()||jobs.active?.()||restoring),...projectOptions});}catch(error){projectsError=error;}
+      const budgetedAgent=options=>{const agent=createAgent(options);return {...agent,handle:(...args)=>{if(projectsError)throw new Error('项目状态无法核验，写任务已暂停');const run=()=>nativeHermes&&nativeTools?nativeTools.handle(agent,...args):agent.handle(...args);return projects?withAgentBudget({invoke:projects.invokeLegacy},run):run();}};};
+      leases=createExecutionLeases({cwd});
+      jobs=createJobManager({cwd,createAgent:budgetedAgent,leases,...(nativeHermes?{budgetMs:null,leaseMode:'coordinate'}:{})});
+      try{projects=createProjectManager({cwd,legacyBusy:()=>Boolean(jobs.isBusy?.()||jobs.active?.()||restoring),executionLeases:leases,...projectOptions});}catch(error){projectsError=error;}
+      nativeTools=createNativeToolRuntime({cwd,endpoint:`http://127.0.0.1:${server.address().port}`,
+        getJob:id=>jobs.get(id),leases,options:{...nativeDispatchOptions,
+          resolveUser:req=>req.headers['x-agis-ui-token']===uiToken?{userId:'local-user'}:null}});
       agentConnections=createAgentConnectionsApi({cwd});
       discovery=createDiscovery({cwd,listJobs:()=>jobs.list(),getJob:id=>jobs.get(id),submitJob:submit,isBusy:()=>restoring||(jobs.isBusy?jobs.isBusy():Boolean(jobs.active()||jobs.backgroundBusy?.()))});
       discovery.start();resolve({server,port:server.address().port,host,chat,projects});

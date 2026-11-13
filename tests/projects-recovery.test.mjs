@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createProjectManager } from '../src/projects.mjs';
+import { createExecutionLeases } from '../src/execution-leases.mjs';
 import { createInvocationLimiter, invokeAgent } from '../src/agent-budget.mjs';
 import { handleProjectsApi } from '../src/web/projects-api.mjs';
 
@@ -317,6 +318,36 @@ test('stop retains the project writer until interrupted stage cleanup actually s
   assert.equal(m.getGoal(p.id, g.id).status, 'stopped'); assert.equal(m.getGoal(p.id, g.id).ledger.reservedMs, 0);
   await f.close(); const restarted = f.open(); await flush();
   assert.equal(restarted.getGoal(p.id, g.id).status, 'stopped'); assert.deepEqual(f.events.map(e => e.phase), ['plan', 'stage']);
+});
+
+test('stopping a goal while it waits for the project writer reaches stopped and releases its queue entry', async t => {
+  const f = fixture(t);
+  const leases = createExecutionLeases({ cwd: f.cwd });
+  const m = f.open({ executionLeases: leases });
+  const p = f.project(m), g = await f.approved(m, p);
+  const blocker = leases.acquire({
+    leaseId: 'external-project-writer',
+    projectId: path.resolve(p.root),
+    controllerId: 'external-writer',
+    mode: 'write',
+    allowedPaths: ['.'],
+  });
+  try {
+    m.start(p.id, g.id, { requestId: 'start-behind-writer' });
+    await until(() => leases.state(`project:${g.id}`)?.status === 'queued',
+      'goal must wait behind the project writer');
+    m.stop(p.id, g.id, { requestId: 'stop-behind-writer' });
+    await until(() => !m.projectBusy(p.id),
+      'stopped queued goal must finish cleanup without starting an invocation');
+    const stopped = m.getGoal(p.id, g.id);
+    assert.equal(stopped.status, 'stopped');
+    assert.equal(stopped.reason, 'user_stopped');
+    assert.equal(leases.state(`project:${g.id}`).status, 'released');
+    assert.deepEqual(f.events.map(e => e.phase), ['plan']);
+  } finally {
+    leases.release(blocker.leaseId, { status: 'released' });
+    leases.close();
+  }
 });
 
 for (const content of ['{broken', '{"version":1,"paused":false,"projects":{},"requests":{}}']) {

@@ -12,6 +12,7 @@ import {planProject,executeProjectStage,verifyProjectGoal,verifyInterruptedStage
 import {digest,fault,readRecord,saveRecord,unlinked,stringList,scopes,isWithin} from './project-store.mjs';
 import {createRehearsalProjects} from './project-rehearsal.mjs';
 import {getLoginStartup,setLoginStartup} from './project-startup.mjs';
+import {createExecutionLeases} from './execution-leases.mjs';
 
 const LIMITS={maxProjects:2,maxAgentCalls:2};
 const terminals=new Set(['delivered','adopted','stopped','corrupt']);
@@ -25,10 +26,12 @@ const alive=pid=>{try{process.kill(pid,0);return true;}catch(e){return e.code!==
 export function createProjectManager({cwd=process.cwd(),workspaceProvider=workspaces,runPlanner=planProject,
  runStage=executeProjectStage,runFinal=verifyProjectGoal,runRecovery=verifyInterruptedStage,previewManager=createPreviewManager(),now=()=>Date.now(),processAlive=alive,
  legacyBusy=()=>false,limiter=createInvocationLimiter({limit:2}),autoRecover=true,
+ executionLeases=createExecutionLeases({cwd}),
  workspaceHome=path.join(process.env.LOCALAPPDATA||path.join(os.homedir(),'.agis'),'AGIS','workspaces',digest(path.resolve(cwd)).slice(0,16))}={}){
  cwd=path.resolve(cwd);const home=path.join(cwd,'.agis','projects'),registryFile=path.join(home,'registry.json');
  unlinked(home);fs.mkdirSync(home,{recursive:true});
  const lockFile=path.join(home,'service.lock'),owner=crypto.randomUUID();
+ const ownedLeases=new Set();
  if(fs.existsSync(lockFile)){const old=readRecord(lockFile);if(!Number.isSafeInteger(old?.pid)||alive(old.pid))throw fault('已有项目管理服务或锁不可核验','service_locked');fs.unlinkSync(lockFile);}
  fs.writeFileSync(lockFile,JSON.stringify({pid:process.pid,owner}),{flag:'wx'});
  let closed=false,tickScheduled=false,closePromise=null;const controllers=new Map(),running=new Map(),preparing=new Map(),goals=new Map();
@@ -85,9 +88,23 @@ export function createProjectManager({cwd=process.cwd(),workspaceProvider=worksp
   for(const g of goals.values()){if(running.size>=LIMITS.maxProjects)return;if(g.status!=='queued'||usedProjects.has(g.projectId)||project(g.projectId).paused)continue;usedProjects.add(g.projectId);const controller=new AbortController();controllers.set(g.id,controller);const promise=advance(g,controller.signal).catch(e=>{try{pauseState(g,e.reason||'internal_error');}catch{}}).finally(()=>{running.delete(g.id);controllers.delete(g.id);queue();});running.set(g.id,promise);}
  }
  async function advance(g,signal){
-  const p=project(g.projectId);g.status='running';g.reason=null;g.needsUser=false;save(g);
+   let lease;
+   try{
+    lease=await executionLeases.acquireAsync({
+     leaseId:`project:${g.id}`,projectId:path.resolve(project(g.projectId).root),
+     controllerId:`project:${g.id}`,mode:'write',allowedPaths:['.'],
+    },{signal});
+   }catch(e){
+    if(g.requestedStop==='stop'){g.status='stopped';g.reason='user_stopped';g.needsUser=false;g.requestedStop=null;save(g);return;}
+    if(g.requestedStop==='pause'){g.requestedStop=null;pauseState(g,'user_paused',false);return;}
+    if(closed){g.status='recovering';g.reason='service_closed';save(g);return;}
+    throw e;
+   }
+  if(lease.status!=='active')return;
+  ownedLeases.add(lease.leaseId);
   const jobTimeout=AbortSignal.timeout(policySnapshot().limits.jobBudgetMs);const combined=AbortSignal.any([signal,jobTimeout]);
   try{
+   const p=project(g.projectId);g.status='running';g.reason=null;g.needsUser=false;save(g);
    authorized(p,g);const before=safeCheckpoint(g);if(!g.recoveryPending&&g.checkpointHash&&before!==g.checkpointHash)throw fault('工作区在检查点后发生变化，请核查','workspace_changed');
    const stage=g.stages.find(s=>g.stageStates[s.id]?.status!=='passed'&&s.dependsOn.every(id=>g.stageStates[id]?.status==='passed'));
    if(stage){
@@ -118,6 +135,10 @@ export function createProjectManager({cwd=process.cwd(),workspaceProvider=worksp
    else if(requested==='pause'){g.requestedStop=null;pauseState(g,'user_paused',false);}
    else if(closed){g.status='recovering';g.reason='service_closed';save(g);}
    else pauseState(g,g.pendingReason||(combined.aborted?'job_budget_exhausted':e.reason||'execution_failed'));
+  }finally{
+   if(ownedLeases.delete(lease.leaseId)){
+    try{executionLeases.release(lease.leaseId,{status:'released',evidence:{reason:g.reason||'stage_finished'}});}catch{}
+   }
   }
  }
  function recover(){for(const g of goals.values()){

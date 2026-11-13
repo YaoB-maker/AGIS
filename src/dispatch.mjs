@@ -6,6 +6,8 @@ import {driverRegistry} from './agents/driver-registry.mjs';
 import {createDispatchStore} from './dispatch-store.mjs';
 import {renderTaskPrompt} from './contract.mjs';
 import {redactDiagnostics} from './diagnostics.mjs';
+import {createExecutionLeases} from './execution-leases.mjs';
+import {createControllerBudget} from './agent-budget.mjs';
 
 const TERMINAL_STATUSES = new Set(['succeeded', 'failed', 'cancelled', 'execution_unknown']);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -21,6 +23,7 @@ function publicTask(task) {
   if (!task) return null;
   return {
     taskId: task.taskId,
+    controllerWorkId: task.controllerWorkId,
     batchId: task.batchId,
     requestId: task.requestId,
     logicalTaskId: task.logicalTaskId,
@@ -100,12 +103,66 @@ export function createDispatcher({
   registry = createAgentRegistry({store}),
   drivers = driverRegistry,
   dispatchStore = createDispatchStore({cwd}),
+  leases = createExecutionLeases({cwd}),
   env = process.env,
   now = () => Date.now(),
 } = {}) {
   const handles = new Map();
   const active = new Map();
+  const budgets = new Map();
+  const taskReservations = new Map();
   let closed = false;
+
+  function controllerBudget(controllerWorkId) {
+    let value = budgets.get(controllerWorkId);
+    if (!value) {
+      value = createControllerBudget({
+        cwd, controllerWorkId, maxCalls: 100,
+        maxActiveMs: 24 * 60 * 60 * 1000, now,
+      });
+      budgets.set(controllerWorkId, value);
+    }
+    return value;
+  }
+
+  function releaseTaskLease(taskId, evidence = {}) {
+    const leaseId = `dispatch:${taskId}`;
+    try {
+      const lease = leases.state(leaseId);
+      if (!lease) return;
+      if (lease.status === 'unknown') return;
+      leases.release(leaseId, {status: 'released', evidence});
+    } catch (error) {
+      if (error?.code !== 'lease_not_found') throw error;
+    }
+  }
+
+  async function closeTaskHandle(taskId, driver, handle, evidence = {}) {
+    try {
+      await driver.close(handle);
+    } catch (error) {
+      const task = dispatchStore.get(taskId);
+      leases.reconcile({
+        leaseId: `dispatch:${taskId}`,
+        controllerId: task.controllerWorkId,
+        processReleased: false,
+        evidence: {...evidence, reasonCode: 'driver_cleanup_unconfirmed', error: reasonCode(error)},
+      });
+      return;
+    }
+    handles.delete(taskId);
+    releaseTaskLease(taskId, evidence);
+  }
+
+  function finishIfOpen(taskId, change) {
+    const current = dispatchStore.get(taskId);
+    if (!current || TERMINAL_STATUSES.has(current.status)) return false;
+    dispatchStore.updateTask(taskId, task => {
+      if (TERMINAL_STATUSES.has(task.status)) return;
+      change(task);
+    });
+    return true;
+  }
 
   for (const task of dispatchStore.list()) {
     if (!task.budget) continue;
@@ -186,6 +243,32 @@ export function createDispatcher({
         }
       }
     }
+    let lease, budget, reservation;
+    try {
+      lease = await leases.acquireAsync({
+        leaseId: `dispatch:${taskId}`,
+        projectId: initial.cwd,
+        controllerId: initial.controllerWorkId,
+        mode: 'write',
+        allowedPaths: initial.allowedPaths,
+      });
+      if (lease.status !== 'active') return;
+      lease.signal.throwIfAborted();
+      budget = controllerBudget(initial.controllerWorkId);
+      reservation = budget.reserve({
+        callId: `dispatch:${taskId}`, budgetMs: initial.budgetMs,
+      });
+    } catch (error) {
+      finishIfOpen(taskId, task => {
+        task.status = error.code === 'controller_stopped' ? 'cancelled' : 'failed';
+        task.reasonCode = reasonCode(error);
+        task.finishedAt = new Date(now()).toISOString();
+        settleBudget(task);
+      });
+      releaseTaskLease(taskId, {reasonCode: reasonCode(error), started: false});
+      return;
+    }
+    taskReservations.set(taskId, reservation);
     const attemptId = randomUUID();
     dispatchStore.updateTask(taskId, task => {
       task.status = 'running';
@@ -209,28 +292,83 @@ export function createDispatcher({
     let handle;
     let polling = true;
     let pollPromise;
+    let budgetTimer;
+    let budgetExpired = false;
+    const controller = new AbortController();
+    const taskSignal = AbortSignal.any([controller.signal, lease.signal]);
+    const startedAtMs = Date.parse(dispatchStore.get(taskId).budget?.startedAt ??
+      dispatchStore.get(taskId).startedAt);
+    const remainingMs = () => Math.max(0, startedAtMs + reservation.maxMs - now());
+    const expire = () => {
+      const currentTask = dispatchStore.get(taskId);
+      if (budgetExpired || !currentTask || closed ||
+        TERMINAL_STATUSES.has(currentTask.status)) return;
+      budgetExpired = true;
+      const error = Object.assign(new Error('Task budget expired'), {
+        code: 'task_budget_exhausted',
+      });
+      controller.abort(error);
+      try {
+        dispatchStore.updateTask(taskId, task => {
+          if (TERMINAL_STATUSES.has(task.status)) return;
+          task.status = 'execution_unknown';
+          task.reasonCode = 'task_budget_exhausted';
+          task.finishedAt = new Date(now()).toISOString();
+          if (task.attempt) {
+            task.attempt.status = 'execution_unknown';
+            task.attempt.finishedAt = task.finishedAt;
+            task.attempt.error = {code: 'task_budget_exhausted'};
+          }
+          settleBudget(task, {
+            status: 'charged_unknown',
+            usedMs: Math.max(0, now() - Date.parse(task.budget?.startedAt ?? task.startedAt)),
+          });
+        });
+      } catch (error) {
+        if (error.code !== 'task_not_found') throw error;
+        return;
+      }
+      budget.chargeUnknown(reservation.reservationId);
+      try {leases.reconcile({
+        leaseId: `dispatch:${taskId}`,
+        controllerId: initial.controllerWorkId,
+        processReleased: false,
+        evidence: {reasonCode: 'task_budget_exhausted'},
+      });} catch {}
+      const activeHandle = handles.get(taskId);
+      if (activeHandle) {
+        const driver = drivers.resolveDriver(initial.snapshot.driverId);
+        Promise.resolve(driver.cancel(activeHandle, {
+          sessionId: dispatchStore.get(taskId)?.binding?.nativeSessionId,
+          threadId: dispatchStore.get(taskId)?.binding?.nativeSessionId,
+          turnId: dispatchStore.get(taskId)?.binding?.nativeTurnId,
+        })).then(async receipt => {
+          if (receipt?.confirmed !== true) return;
+          await driver.close(activeHandle);
+          leases.reconcile({
+            leaseId: `dispatch:${taskId}`,
+            controllerId: initial.controllerWorkId,
+            processReleased: true,
+            evidence: {reasonCode: 'task_budget_exhausted', cancel: receipt},
+          });
+        }).catch(() => {});
+      }
+    };
+    budgetTimer = setTimeout(expire, remainingMs());
+    budgetTimer.unref?.();
     try {
       const driver = drivers.resolveDriver(initial.snapshot.driverId);
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(
-        Object.assign(new Error('Task budget expired'), {code: 'task_budget_exhausted'})),
-      initial.budgetMs);
-      timer.unref?.();
-      const signal = controller.signal;
-      try {
-        handle = await driver.open(initial.snapshot, {
-          cwd: initial.cwd,
-          env,
-          signal,
-          timeoutMs: Math.min(initial.budgetMs, 5000),
-        });
-      } finally {
-        clearTimeout(timer);
-      }
+      const signal = taskSignal;
+      handle = await driver.open(initial.snapshot, {
+        cwd: initial.cwd,
+        env,
+        signal,
+        timeoutMs: Math.min(remainingMs(), 5000),
+      });
       handles.set(taskId, handle);
       if (!['handshake_ok', 'ready'].includes(handle?.status)) {
         const status = handle?.status === 'unknown' ? 'execution_unknown' : 'failed';
-        dispatchStore.updateTask(taskId, task => {
+        finishIfOpen(taskId, task => {
           task.status = status;
           task.reasonCode = handle?.reasonCode ?? 'driver_not_ready';
           task.finishedAt = new Date(now()).toISOString();
@@ -238,7 +376,11 @@ export function createDispatcher({
           task.attempt.finishedAt = task.finishedAt;
           settleBudget(task, {usedMs: Math.max(0, now() - Date.parse(task.budget?.startedAt ?? task.startedAt))});
         });
-        try {await driver.close(handle);} catch {}
+        budget.settle(reservation.reservationId, {
+          usedMs: Math.max(0, now() - startedAtMs),
+        });
+        await closeTaskHandle(taskId, driver, handle, {status});
+        clearTimeout(budgetTimer);
         return;
       }
       pollPromise = (async () => {
@@ -248,20 +390,13 @@ export function createDispatcher({
         }
       })();
       const current = dispatchStore.get(taskId);
-      let result = await Promise.race([
-        driver.start(handle, {
+      let result = await driver.start(handle, {
           taskId,
           attemptId,
           requestId: current.requestId,
           prompt: hostPrompt(current),
           signal,
-        }),
-        new Promise((_, reject) => {
-          const timer = setTimeout(() => reject(Object.assign(new Error('Task budget expired'),
-            {code: 'task_budget_exhausted'})), initial.budgetMs);
-          timer.unref?.();
-        }),
-      ]);
+        });
       let terminal = result?.terminal ?? null;
       let status = terminalTaskStatus(terminal);
       let binding = {
@@ -286,7 +421,7 @@ export function createDispatcher({
         await readInto(taskId, driver, handle);
       }
       if (status !== 'waiting_user') {
-        dispatchStore.updateTask(taskId, task => {
+        finishIfOpen(taskId, task => {
           task.status = status;
           task.reasonCode = terminal?.reasonCode ?? null;
           task.terminal = terminal ? structuredClone(terminal) : null;
@@ -297,15 +432,21 @@ export function createDispatcher({
           const began = Date.parse(task.budget?.startedAt ?? task.startedAt);
           settleBudget(task, {usedMs: Math.max(0, now() - began)});
         });
-        handles.delete(taskId);
-        try {await driver.close(handle);} catch {}
+        budget.settle(reservation.reservationId, {
+          usedMs: Math.max(0, now() - Date.parse(dispatchStore.get(taskId).budget?.startedAt ??
+            dispatchStore.get(taskId).startedAt)),
+        });
+        await closeTaskHandle(taskId, driver, handle, {status});
+        clearTimeout(budgetTimer);
       }
     } catch (error) {
       polling = false;
+      clearTimeout(budgetTimer);
       if (pollPromise) await pollPromise.catch(() => {});
       const status = error?.code === 'task_budget_exhausted' || error?.name === 'TimeoutError'
         ? 'execution_unknown' : 'failed';
-      dispatchStore.updateTask(taskId, task => {
+      if (!dispatchStore.get(taskId)) return;
+      finishIfOpen(taskId, task => {
         task.status = status;
         task.reasonCode = reasonCode(error);
         task.finishedAt = new Date(now()).toISOString();
@@ -317,12 +458,25 @@ export function createDispatcher({
           usedMs: Math.max(0, now() - Date.parse(task.budget?.startedAt ?? task.startedAt)),
         });
       });
-      handles.delete(taskId);
+      if (status === 'execution_unknown') {
+        budget.chargeUnknown(reservation.reservationId);
+        try {leases.reconcile({
+          leaseId: `dispatch:${taskId}`,
+          controllerId: initial.controllerWorkId,
+          processReleased: false,
+          evidence: {reasonCode: reasonCode(error)},
+        });} catch {}
+      } else {
+        budget.settle(reservation.reservationId, {
+          usedMs: Math.max(0, now() - Date.parse(dispatchStore.get(taskId).budget?.startedAt ??
+            dispatchStore.get(taskId).startedAt)),
+        });
+      }
       if (handle) {
-        try {
-          const driver = drivers.resolveDriver(initial.snapshot.driverId);
-          await driver.close(handle);
-        } catch {}
+        const driver = drivers.resolveDriver(initial.snapshot.driverId);
+        await closeTaskHandle(taskId, driver, handle, {status, reasonCode: reasonCode(error)});
+      } else {
+        releaseTaskLease(taskId, {status, reasonCode: reasonCode(error)});
       }
     }
   }
@@ -362,7 +516,7 @@ export function createDispatcher({
         const task = ownedTask(authContext, taskId);
         const gap = cursor < task.firstAvailableEventId - 1 || cursor > task.eventCursor || task.eventGap;
         const events = gap ? [] : task.events.filter(event => event.eventId > cursor);
-        if (events.length || TERMINAL_STATUSES.has(task.status) || now() >= deadline)
+        if (events.length || TERMINAL_STATUSES.has(task.status) || timeoutMs === 0 || now() >= deadline)
           return {
             taskId,
             status: task.status,
@@ -370,7 +524,7 @@ export function createDispatcher({
             events: structuredClone(events),
             gap,
             terminal: TERMINAL_STATUSES.has(task.status),
-            timedOut: !events.length && !TERMINAL_STATUSES.has(task.status) && now() >= deadline,
+            timedOut: !events.length && !TERMINAL_STATUSES.has(task.status) && timeoutMs > 0 && now() >= deadline,
           };
         await sleep(Math.min(25, Math.max(1, deadline - now())));
       }
@@ -476,12 +630,15 @@ export function createDispatcher({
               });
             }
           });
-          handles.delete(task.taskId);
-          try { await driver.close(handle); } catch {}
+          await closeTaskHandle(task.taskId, driver, handle, {status});
+          const reservation = taskReservations.get(task.taskId);
+          if (reservation) controllerBudget(task.controllerWorkId).settle(reservation.reservationId, {
+            usedMs: Math.max(0, now() - Date.parse(task.budget?.startedAt ?? task.startedAt)),
+          });
         }
         const continuation = handles.get(`${task.taskId}:continuation`);
         if (continuation) {
-          continuation.then(outcome => {
+          continuation.then(async outcome => {
             handles.delete(`${task.taskId}:continuation`);
             if (!outcome?.terminal || outcome.terminal.status === 'waiting_user') return;
             const status = terminalTaskStatus(outcome.terminal);
@@ -499,8 +656,11 @@ export function createDispatcher({
                 usedMs: Math.max(0, now() - Date.parse(stored.budget?.startedAt ?? stored.startedAt)),
               });
             });
-            handles.delete(task.taskId);
-            Promise.resolve(driver.close(handle)).catch(() => {});
+            await closeTaskHandle(task.taskId, driver, handle, {status});
+            const reservation = taskReservations.get(task.taskId);
+            if (reservation) controllerBudget(task.controllerWorkId).settle(reservation.reservationId, {
+              usedMs: Math.max(0, now() - Date.parse(task.budget?.startedAt ?? task.startedAt)),
+            });
           }, error => {
             handles.delete(`${task.taskId}:continuation`);
             dispatchStore.updateTask(task.taskId, stored => {
@@ -538,8 +698,152 @@ export function createDispatcher({
       if (!response) throw dispatchError('response_not_found', 'Unknown response receipt');
       return structuredClone(response);
     },
+    async stop(authContext, controllerWorkId) {
+      const owner = ownerId(authContext);
+      const tasks = dispatchStore.list().filter(task => task.controllerWorkId === controllerWorkId);
+      if (!tasks.length || tasks.some(task => task.ownerId !== owner))
+        throw dispatchError('task_not_found', 'Unknown dispatch controller');
+      const result = leases.requestStop(controllerWorkId, {reason: 'user_stopped'});
+      for (const task of dispatchStore.list()) {
+        if (task.controllerWorkId !== controllerWorkId || TERMINAL_STATUSES.has(task.status)) continue;
+        if (task.ownerId !== authContext.userId) continue;
+        const handle = handles.get(task.taskId);
+        if (!handle) {
+          if (!task.attempt) {
+            finishIfOpen(task.taskId, stored => {
+              stored.status = 'cancelled';
+              stored.reasonCode = 'user_stopped';
+              stored.finishedAt = new Date(now()).toISOString();
+              settleBudget(stored);
+            });
+            releaseTaskLease(task.taskId, {
+              reasonCode: 'user_stopped_before_attempt',
+            });
+          } else {
+            try {
+              leases.reconcile({
+                leaseId: `dispatch:${task.taskId}`,
+                controllerId: controllerWorkId,
+                processReleased: false,
+                evidence: {reasonCode: 'user_stopped_without_handle'},
+              });
+            } catch (error) {
+              if (error?.code !== 'lease_not_found') throw error;
+            }
+            finishIfOpen(task.taskId, stored => {
+              stored.status = 'execution_unknown';
+              stored.reasonCode = 'user_stopped_unconfirmed';
+              stored.finishedAt = new Date(now()).toISOString();
+              if (stored.attempt) {
+                stored.attempt.status = 'execution_unknown';
+                stored.attempt.finishedAt = stored.finishedAt;
+              }
+              chargeInterruptedBudget(stored);
+            });
+          }
+          continue;
+        }
+        try {
+          const driver = drivers.resolveDriver(task.snapshot.driverId);
+          const receipt = await driver.cancel(handle, {
+            sessionId: task.binding?.nativeSessionId,
+            threadId: task.binding?.nativeSessionId,
+            turnId: task.binding?.nativeTurnId,
+          });
+          await driver.close(handle);
+          handles.delete(task.taskId);
+          if (receipt?.confirmed === true) {
+            leases.reconcile({
+              leaseId: `dispatch:${task.taskId}`,
+              controllerId: controllerWorkId,
+              processReleased: true,
+              evidence: {reasonCode: 'user_stopped', cancel: receipt},
+            });
+            finishIfOpen(task.taskId, stored => {
+              stored.status = 'cancelled';
+              stored.reasonCode = 'user_stopped';
+              stored.finishedAt = new Date(now()).toISOString();
+              if (stored.attempt) {
+                stored.attempt.status = 'cancelled';
+                stored.attempt.finishedAt = stored.finishedAt;
+              }
+              settleBudget(stored, {
+                usedMs: Math.max(0, now() - Date.parse(stored.budget?.startedAt ?? stored.startedAt)),
+              });
+            });
+            const reservation = taskReservations.get(task.taskId);
+            if (reservation) {
+              try {
+                controllerBudget(controllerWorkId).settle(reservation.reservationId, {
+                  usedMs: Math.max(0, now() - Date.parse(task.budget?.startedAt ?? task.startedAt)),
+                });
+              } catch {}
+            }
+          } else {
+            leases.reconcile({
+              leaseId: `dispatch:${task.taskId}`,
+              controllerId: controllerWorkId,
+              processReleased: false,
+              evidence: {reasonCode: 'user_stopped', cancel: receipt},
+            });
+            finishIfOpen(task.taskId, stored => {
+              stored.status = 'execution_unknown';
+              stored.reasonCode = 'user_stopped_unconfirmed';
+              stored.finishedAt = new Date(now()).toISOString();
+              if (stored.attempt) {
+                stored.attempt.status = 'execution_unknown';
+                stored.attempt.finishedAt = stored.finishedAt;
+              }
+              chargeInterruptedBudget(stored);
+            });
+          }
+        } catch (error) {
+          leases.reconcile({
+            leaseId: `dispatch:${task.taskId}`,
+            controllerId: controllerWorkId,
+            processReleased: false,
+            evidence: {reasonCode: 'user_stopped', error: reasonCode(error)},
+          });
+          finishIfOpen(task.taskId, stored => {
+            stored.status = 'execution_unknown';
+            stored.reasonCode = 'user_stopped_unconfirmed';
+            stored.finishedAt = new Date(now()).toISOString();
+            if (stored.attempt) {
+              stored.attempt.status = 'execution_unknown';
+              stored.attempt.finishedAt = stored.finishedAt;
+            }
+            chargeInterruptedBudget(stored);
+          });
+        }
+      }
+      return result;
+    },
     async close() {
+      if (closed) return;
       closed = true;
+      for (const task of dispatchStore.list()) {
+        if (TERMINAL_STATUSES.has(task.status)) continue;
+        const status = task.attempt ? 'execution_unknown' : 'cancelled';
+        finishIfOpen(task.taskId, stored => {
+          stored.status = status;
+          stored.reasonCode = 'service_closed';
+          stored.finishedAt = new Date(now()).toISOString();
+          if (stored.attempt) {
+            stored.attempt.status = status;
+            stored.attempt.finishedAt = stored.finishedAt;
+            chargeInterruptedBudget(stored);
+          } else settleBudget(stored);
+        });
+        const leaseId = `dispatch:${task.taskId}`;
+        if (leases.state(leaseId)) {
+          if (task.attempt) leases.reconcile({leaseId,
+            controllerId: task.controllerWorkId, processReleased: false,
+            evidence: {reasonCode: 'service_closed'}});
+          else releaseTaskLease(task.taskId, {reasonCode: 'service_closed_before_start'});
+        }
+        const reservation = taskReservations.get(task.taskId);
+        if (reservation) controllerBudget(task.controllerWorkId).chargeUnknown(reservation.reservationId);
+      }
       for (const [taskId, handle] of handles) {
         const task = dispatchStore.get(taskId);
         if (!task) continue;
@@ -552,14 +856,18 @@ export function createDispatcher({
           });
         } catch {}
       }
+      leases.close();
       await Promise.allSettled([...active.values()]);
       for (const [taskId, handle] of handles) {
         try {
           const task = dispatchStore.get(taskId);
-          if (task) await drivers.resolveDriver(task.snapshot.driverId).close(handle);
+          if (task) await closeTaskHandle(taskId, drivers.resolveDriver(task.snapshot.driverId), handle,
+            {reasonCode: 'service_closed'});
         } catch {}
       }
       handles.clear();
+      for (const taskId of taskReservations.keys()) releaseTaskLease(taskId, {status: 'released'});
+      leases.close();
     },
   });
 }

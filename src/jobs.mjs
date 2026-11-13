@@ -4,12 +4,14 @@ import {resolveUploads} from './uploads.mjs';
 import {prepareRetry} from './main-agent.mjs';
 import {policySnapshot,nativePolicySnapshot,classifyFailure} from './policy.mjs';
 import {createLearningQueue} from './background-learning.mjs';
-export function createJobs({cwd=process.cwd(),createAgent=createChat,budgetMs=createAgent===createChat&&mainAgentInfo().id==='hermes'?null:policySnapshot().limits.jobBudgetMs}={}){
+import {createExecutionLeases} from './execution-leases.mjs';
+export function createJobs({cwd=process.cwd(),createAgent=createChat,leases=createExecutionLeases({cwd}),leaseMode='write',budgetMs=createAgent===createChat&&mainAgentInfo().id==='hermes'?null:policySnapshot().limits.jobBudgetMs}={}){
  if(budgetMs!==null&&(!Number.isFinite(budgetMs)||budgetMs<=0||budgetMs>policySnapshot().limits.jobBudgetMs))throw new Error('budgetMs 必须为不超过整项工作预算的正数，或 null 表示无外层时限');
 
  const lockFile=path.join(cwd,'.agis','workspace.lock');fs.mkdirSync(path.dirname(lockFile),{recursive:true});const owner=crypto.randomUUID();
  try{fs.writeFileSync(lockFile,JSON.stringify({pid:process.pid,owner}),{flag:'wx'});}catch(e){if(e.code!=='EEXIST')throw e;let lock;try{lock=JSON.parse(fs.readFileSync(lockFile,'utf8'));}catch{throw new Error('项目锁损坏，请确认没有运行中的 AGIS 后处理');}let alive=true;try{process.kill(lock.pid,0);}catch(err){if(err.code==='ESRCH')alive=false;}if(alive)throw new Error('同一项目已有 AGIS 服务运行，请使用原来的窗口');fs.unlinkSync(lockFile);fs.writeFileSync(lockFile,JSON.stringify({pid:process.pid,owner}),{flag:'wx'});}
  let closeRequested=false;
+ const ownedLeases=new Set();
  const releaseLock=()=>{try{if(JSON.parse(fs.readFileSync(lockFile,"utf8")).owner===owner)fs.unlinkSync(lockFile);}catch{}};
  try{
  const legacyFile=path.join(cwd,'.agis','conversation-legacy.json');if(!fs.existsSync(legacyFile)){let legacy=[];try{legacy=JSON.parse(fs.readFileSync(path.join(cwd,'.agis','main-history.json'),'utf8'));}catch{}writeJson(legacyFile,legacy);}
@@ -57,7 +59,7 @@ export function createJobs({cwd=process.cwd(),createAgent=createChat,budgetMs=cr
   controller.abort(new Error(reason));
  }
  const api={
- close(){closeRequested=true;const cleanup=learning.cancelAll('service_closed');if(!active&&!maintenance&&!learning.busy())releaseLock();return cleanup;},
+ close(){closeRequested=true;const cleanup=learning.cancelAll('service_closed');leases.close();if(!active&&!maintenance&&!learning.busy())releaseLock();return cleanup;},
  backgroundBusy:()=>learning.busy(),
  isBusy:()=>Boolean(active||amending||maintenance||learning.busy()),
  cancelBackground:reason=>learning.cancelAll(reason),
@@ -107,8 +109,26 @@ export function createJobs({cwd=process.cwd(),createAgent=createChat,budgetMs=cr
   const execution=Promise.resolve().then(async()=>{
    await cleanup;
    controller.signal.throwIfAborted();
-   const agent=createAgent({cwd});
-   return agent.handle(j.message,emit,{signal:controller.signal,jobId:j.id,requestId:j.requestId,retryRunId,sourceJobId,policy:j.policy,deadline:j.deadline,attachments:j.attachments});
+   const lease=await leases.acquireAsync({
+    leaseId:`job:${j.id}`,projectId:path.resolve(cwd),controllerId:j.id,
+    mode:leaseMode,allowedPaths:['.'],
+   },{signal:controller.signal});
+   if(lease.status!=='active')return;
+   ownedLeases.add(lease.leaseId);
+   const releaseLease=evidence=>{
+    if(!ownedLeases.delete(lease.leaseId))return;
+    try{leases.release(lease.leaseId,{status:'released',evidence});}catch{}
+   };
+   try{
+    controller.signal.throwIfAborted();
+    const agent=createAgent({cwd});
+    return await agent.handle(j.message,emit,{signal:controller.signal,jobId:j.id,requestId:j.requestId,retryRunId,sourceJobId,policy:j.policy,deadline:j.deadline,attachments:j.attachments});
+   }catch(error){
+    if(error?.stopUnconfirmed===true)leases.reconcile({leaseId:lease.leaseId,controllerId:j.id,processReleased:false,evidence:{reasonCode:'native_stop_unconfirmed'}});
+    throw error;
+   }finally{
+    releaseLease({reason:'job_finished'});
+   }
   });
   // 适配器收到 signal 后负责终止进程树；必须等待实际清理结束，才能允许新工作。
   const done=(async()=>{

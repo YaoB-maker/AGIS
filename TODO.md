@@ -1,6 +1,6 @@
 # AGIS 开发任务（客户端 Agent 接入与通用调用）
 
-版本0.12（文档修订号），2026-11-13。唯一开发任务状态源；业务运行状态仍以.agis结构化记录为准。本版T-201～T-219共19项；T-201至T-211完成，下一项为T-212。旧T-001/T-101仅保留文档完成事实，旧待办原样归档到[历史清单](docs/archive/2026-11-12-hermes-dispatch-todo.md)；映射见[当前实施计划](docs/superpowers/plans/2026-11-13-agent-connections.md)。
+版本0.13（文档修订号），2026-11-13。唯一开发任务状态源；业务运行状态仍以.agis结构化记录为准。本版T-201～T-219共19项；T-201至T-213完成，下一项为T-214。旧T-001/T-101仅保留文档完成事实，旧待办原样归档到[历史清单](docs/archive/2026-11-12-hermes-dispatch-todo.md)；映射见[当前实施计划](docs/superpowers/plans/2026-11-13-agent-connections.md)。
 
 - [x] T-001 旧可靠交付方案基线审查（历史完成）
   类型: 文档
@@ -119,23 +119,23 @@
   结果: PASS（本地fake Agent；全量回归652/652）
   证据: docs/reviews/2026-11-13-agent-dispatch.md
 
-- [ ] T-212 父子调度、停止、写租约和累计预算
+- [x] T-212 父子调度、停止、写租约和累计预算
   类型: 开发
   依赖: T-211
   文件: src/execution-leases.mjs, src/jobs.mjs, src/agent-budget.mjs, src/model-relay.mjs, src/model-routing.mjs, src/pipeline.mjs, src/projects.mjs, tests/dispatch-lifecycle.test.mjs
   验收: HC-05/06/07/08；父等子无死锁、冲突写串行、未知不解锁、角色接力跨批/重启0/1
   验证: 父停止传播、跨入口写、别名/连接编辑、非余额失败和预算回归
-  结果: 未执行
-  证据: 待生成
+  结果: PASS（本地组件；独立审查及生命周期20/20；全量674/674）
+  证据: docs/reviews/2026-11-13-dispatch-lifecycle.md
 
-- [ ] T-213 原Hermes工具调用与原会话回传
+- [x] T-213 原Hermes工具调用与原会话回传
   类型: 开发
   依赖: T-202, T-210, T-212
   文件: tools/hermes-agis-tool.py, src/web/dispatch-api.mjs, src/native-hermes.mjs, tools/hermes-gateway.py, tests/hermes-dispatch-protocol.test.mjs
   验收: HD-02/06/08；HC-04；原profile/会话保持，动态目录，wait可续读，用户界面回应实际子调用且Hermes不代批权限，不新增prompt
   验证: 真实Python薄客户端+fake transport到两个本地stub再回原绑定的协议测试
-  结果: 未执行
-  证据: 待生成
+  结果: PASS（本地协议/生产接线；联合17/17；Python 11/11+19/19；全量691/691）
+  证据: docs/reviews/2026-11-13-hermes-dynamic-tools.md
 
 - [ ] T-214 连接/工作恢复、目录绑定及增量迁移
   类型: 开发

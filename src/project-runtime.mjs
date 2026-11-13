@@ -46,7 +46,7 @@ async function pipelineStage(project,goal,stage,tasks,signal,emit,sourceRunId){
   const inventory=await collectModelInventory({cwd:project.configurationRoot||project.root,config:routingConfig,env:envFor(project)});
   return {...inventory,candidates:(inventory.candidates||[]).filter(c=>goal.adapters.includes(c.adapterId))};
  };
- const result=await runPipeline({cwd:goal.workspace.root,goal:stage.goal,taskPlan:tasks,adapter:stage.adapterId,verifierAdapter:goal.verifierAdapter||stage.adapterId,concurrency:1,signal,emit,policy:goal.policy,sourceRunId,routingConfig,modelInventory});
+ const result=await runPipeline({cwd:goal.workspace.root,goal:stage.goal,taskPlan:tasks,adapter:stage.adapterId,verifierAdapter:goal.verifierAdapter||stage.adapterId,concurrency:1,signal,emit,policy:goal.policy,sourceRunId,routingConfig,modelInventory,controllerWorkId:`project:${goal.id}`});
  const latest=new Map(result.tasks.map(t=>[taskBaseId(t.id),t]));
  const passed=[...latest.values()].every(t=>t.status==='ok'&&result.verdicts.get(t.id)?.verdict==='pass');
  const verificationFailure=[...latest.values()].map(t=>result.verdicts.get(t.id)).find(v=>v?.incomplete===true);
