@@ -149,6 +149,6 @@
   验收: FR-14及完整v0.2环境退出条件，未执行项保留限制
   验证: 5次真实小任务、目录选择、断线、Windows重启、停止与采用冲突
   结果: 部分完成（历史WebView2 smoke、断线恢复和定向54/54；新增真实Chrome空授权保存、刷新、工作区隔离、旧版本保存拒绝；整体OPEN）
-  证据: docs/handoffs/2026-11-13-t115-partial.md, .agis/t115-20261113/smoke-validated/report.json, .agis/t115-20261113/evidence/recovery.json, .agis/t115-20261113/cleanup-proof.json, docs/handoffs/2026-11-15-t115-browser-checkpoint.md, .agis/t115-20261115/browser-evidence.json, .agis/t115-20261115/disk-proof.json
-  进展: 2026-11-15真实Chrome界面空授权保存为第1版并刷新保留，B不继承A，回到A恢复；两页旧版本保存被拒绝，磁盘保持第2版；0模型调用、0项目文件、0任务，服务及锁已清理
-  阻塞: 系统选择器/取消未验证；桌面截图通道超时且选择器无可操作窗口；启用codex/docs的设置被自动审批拒绝，需明确授权；5次真实任务需新范围/预算，真实停止/采用冲突未执行；Windows重启须约定窗口
+  证据: docs/handoffs/2026-11-13-t115-partial.md, .agis/t115-20261113/smoke-validated/report.json, .agis/t115-20261113/evidence/recovery.json, .agis/t115-20261113/cleanup-proof.json, docs/handoffs/2026-11-15-t115-browser-checkpoint.md, .agis/t115-20261115/browser-evidence.json, .agis/t115-20261115/disk-proof.json, docs/handoffs/2026-11-15-t115-real-sequence.md
+  进展: 历史桌面/断线/定向测试及本轮Chrome空授权保存隔离证据保留；用户已批准5项真实任务，当前独立pass及原会话成功结束0/5，详见最新真实任务交接；成果未采用
+  阻塞: 真实任务沿冻结10次/每次300000ms预算执行，不得复用旧r2或自动重试；系统选择器/取消、启用Agent完整浏览器交互、真实停止/采用冲突未验；Windows重启须约定窗口
