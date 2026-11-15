@@ -4,12 +4,12 @@
 
 ## 当前结果
 
-已取得独立验收pass并在原Hermes会话成功结束：**0/5**。已保存实际invocation启动回执：**0**（运行中的任务可能尚未保存完整invocation，不能把此数当成实时进程数）。主机账本：`{"calls": 2, "activeMs": 0, "reservedMs": 600000}`；calls账本包含排队任务的预占/记账，不等于此刻实际已启动的Agent数。T-115整体仍OPEN。
+已取得独立验收pass并在原Hermes会话成功结束：**0/5**。已保存实际invocation启动回执：**2**（运行中的任务可能尚未保存完整invocation，不能把此数当成实时进程数）。主机账本：`{"calls": 4, "activeMs": 507266, "reservedMs": 600000}`；calls账本包含排队任务的预占/记账，不等于此刻实际已启动的Agent数。T-115整体仍OPEN。
 
 | 序号 | 执行者唯一可写路径 | 原生工作状态 | 批次独立验收 | job |
 | --- | --- | --- | --- | --- |
-| 1 | `README.md` | `running` | `not_verified` | `551ad28b-2fa0-4fae-8946-8bbaccfcd15b` |
-| 2 | `docs/hermes-native-tools.md` | `not_submitted` | `not_verified` | `—` |
+| 1 | `README.md` | `succeeded` | `not_verified` | `551ad28b-2fa0-4fae-8946-8bbaccfcd15b` |
+| 2 | `docs/hermes-native-tools.md` | `running` | `not_verified` | `da59ba89-070b-4436-8f7e-64881261b1c7` |
 | 3 | `docs/desktop.md` | `not_submitted` | `not_verified` | `—` |
 | 4 | `docs/AGIS-使用说明.md` | `not_submitted` | `not_verified` | `—` |
 | 5 | `docs/daily-workspace.md` | `not_submitted` | `not_verified` | `—` |
@@ -28,6 +28,14 @@
 
 运行证据位于主工作目录`.agis/t115-real-20261115/`：`contract.json`、`rules-snapshot.md`、`baseline-doc-hashes.json`、`identity.json`、`request-N.json`、`attempt-N.json`、`job-N.json`、`summary-N.json`。结构化批次原记录在`host/.agis/dispatch/state.json`，不提交Git、不回显工具token。
 
-状态：**独立5207 host仍运行，接手先检查原job，禁止重发**。恢复先读原`job-N.json`和`summary-N.json`，运行`node .agis/t115-real-20261115/run.mjs status N`；attempt存在即禁止再次submit同一N。只有前一原job完成、原批次pass及账本预算足够，才执行`submit N+1`。摘要不得改写真实批次或验收结论。
+状态：**独立5207 host仍运行，接手先检查原job，禁止重发**。恢复先读原`job-N.json`和`summary-N.json`，运行`node .agis/t115-real-20261115/run.mjs status N`；attempt存在即禁止再次submit同一N。除下述已记录的第1项方法调整外，只有前一原job完成、原批次pass及账本预算足够，才执行`submit N+1`。摘要不得改写真实批次或验收结论。
+
+
+## 第1项未验收与后续操作说明
+
+第1项Codex执行成功，只改README.md；Claude在300000ms内未完成，reason=task_budget_exhausted，verificationStatus=not_verified，写入0，进程与进程树退出均已确认，原Hermes会话已汇报该未验收结果。CLI日志实际有6次Read、56次Bash和21条工具权限错误：文档可读，但Git/Bash差异检查多次被门控。stderr的unrecognized_model提示本身不足以证明配置/认证是根因；主机未更改模型或权限。
+
+原contract/request-1和失败批次保留不改、不重试第1项。execution-method-amendment.json仅补充后四项操作方法，request-N-readonly.json追加禁止Git/Bash、使用原生Read/Grep、由AGIS manifest取证范围的说明；原目标、标准、角色、路径和预算不变。五项文档互无业务依赖，第1项原job及进程已终态、无预留/未知执行后继续另一项任务2；后续如再遇未解释的验收失败，不盲目重复剩余调用。
+
 
 原开发worktree与主工作目录既有改动保持。隔离副本成果未采用、未复制回开发树；本次GitHub检查点只保存交接文档。系统选择器等T-115其他项目仍OPEN。
