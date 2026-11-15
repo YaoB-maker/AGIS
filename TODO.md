@@ -134,8 +134,9 @@
   文件: src/native-authorization-policy.mjs, src/native-dispatch-runtime.mjs, src/dispatch.mjs, src/dispatch-contract.mjs, tests/dispatch-contract.test.mjs, src/contract.mjs, src/call-chain.mjs, docs/reviews/, .agis/本轮真实闭环证据
   验收: HC-11；已有Hermes→已有执行Agent→独立验收Agent→原会话汇总
   验证: 经授权真实工具call/result、原生进程、成果和采用后核验
-  结果: PASS（HC-11；2026-11-13 r2批次真实取得verificationStatus=pass及同一发起Hermes会话成功汇总）
-  证据: docs/handoffs/2026-11-13-hc11-r2.md, docs/handoffs/2026-11-13-dispatch-settings.md, docs/reviews/2026-11-12-native-dispatch-host-validation.md, docs/reviews/2026-11-12-native-authorization-verification.md, docs/reviews/2026-11-12-hc11-continuation-validation.md, docs/reviews/2026-11-12-hc11-real-r3-validation.md
+  结果: PASS
+  证据: docs/handoffs/2026-11-13-hc11-r2.md
+  关联证据: docs/handoffs/2026-11-13-dispatch-settings.md, docs/reviews/2026-11-12-native-dispatch-host-validation.md, docs/reviews/2026-11-12-native-authorization-verification.md, docs/reviews/2026-11-12-hc11-continuation-validation.md, docs/reviews/2026-11-12-hc11-real-r3-validation.md
   进展: Codex真实运行27/27测试并写取证，Claude独立核对r2/主机基线/源码后签发pass；批次5a54e697-8778-455a-9b00-c3e8c7e25be1终态succeeded，调用账本2/2、350078/900000ms
   限制: 验收者未重跑测试或做浏览器交互；进程树完整退出及模型/账户身份未独立确认；成果采用未记录
   下一步: 执行T-115；补齐派发设置浏览器端到端，并固化“主机测试取证、验收者独立核对”的设计
@@ -147,7 +148,7 @@
   文件: desktop/, docs/reviews/, .agis/本轮环境证据
   验收: FR-14及完整v0.2环境退出条件，未执行项保留限制
   验证: 5次真实小任务、目录选择、断线、Windows重启、停止与采用冲突
-  结果: 部分完成（WebView2桌面smoke、断线恢复及恢复/停止/采用冲突定向测试54/54通过；真实连续任务和Windows重启未执行）
-  证据: docs/handoffs/2026-11-13-t115-partial.md, .agis/t115-20261113/smoke-validated/report.json, .agis/t115-20261113/evidence/recovery.json, .agis/t115-20261113/cleanup-proof.json
-  进展: 独立host窗口可见、上传/布局入口和托盘隐藏恢复通过；停服不可达后同host恢复，workspace与运行数不变；5次mock仅作生命周期证据
-  阻塞: 5次真实小任务、目录选择器实际交互、真实停止/采用冲突未执行；Windows重启窗口待用户约定；不自动重启电脑
+  结果: 部分完成（历史WebView2 smoke、断线恢复和定向54/54；新增真实Chrome空授权保存、刷新、工作区隔离、旧版本保存拒绝；整体OPEN）
+  证据: docs/handoffs/2026-11-13-t115-partial.md, .agis/t115-20261113/smoke-validated/report.json, .agis/t115-20261113/evidence/recovery.json, .agis/t115-20261113/cleanup-proof.json, docs/handoffs/2026-11-15-t115-browser-checkpoint.md, .agis/t115-20261115/browser-evidence.json, .agis/t115-20261115/disk-proof.json
+  进展: 2026-11-15真实Chrome界面空授权保存为第1版并刷新保留，B不继承A，回到A恢复；两页旧版本保存被拒绝，磁盘保持第2版；0模型调用、0项目文件、0任务，服务及锁已清理
+  阻塞: 系统选择器/取消未验证；桌面截图通道超时且选择器无可操作窗口；启用codex/docs的设置被自动审批拒绝，需明确授权；5次真实任务需新范围/预算，真实停止/采用冲突未执行；Windows重启须约定窗口

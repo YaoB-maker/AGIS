@@ -8,7 +8,7 @@
 - 规则：AGENTS.md；SHA256 BB77ABF4D69C6AAF112E273C7A1FA9BFA6B834D148373E0AC545AA31CFEEC0EA；本次新增用户授权的 GitHub 交接检查点规则，旧运行快照不追改。
 - 需求基线：[架构修订v0.2](docs/superpowers/specs/2026-11-12-hermes-dispatch-design.md)优先；[原需求](docs/AGIS-开发需求文档-2026-11-11.md)未调整FR保留；[复审报告](docs/reviews/AGIS-项目复审与开发建议-2026-11-11.md)。
 - 实施计划：[下一阶段实施计划](docs/superpowers/plans/2026-11-12-hc11-next-steps.md)覆盖 T-114、T-115 的衔接及改进优先级；[整体计划](docs/superpowers/plans/2026-11-12-hermes-dispatch.md)保留原验收范围。
-- 当前任务：T-115剩余5次真实小任务、目录选择器实际交互、停止/采用冲突真实环境验证及Windows重启恢复；重启窗口待约定。
+- 当前任务：T-115部分完成；新增Chrome空授权保存、刷新、工作区隔离、旧版本保存拒绝证据；系统选择器、启用Agent、真实任务和OS验收仍OPEN。
 - 技术栈：Node.js ESM、Python Hermes bridge、WebView2；不增加运行时依赖。
 - 如何运行：node agis.mjs web --no-open；启动服务和真实模型验证不属于当前基线检查。
 - 如何测试：开发树完整738/738通过；HC-11 r2执行27/27；T-115桌面smoke通过，恢复/停止/采用冲突定向测试54/54通过。
@@ -18,7 +18,7 @@
 - 历史授权记录：用户要求先推送计划再开始工作；用户授权每阶段测试复核通过后自动提交推送、汇报并连续开发；用户回复“可以”确认真实执行Agent使用codex；r5授权已封存。
 - 本轮新增授权：r2按独立host冻结授权（codex+claude各1次，两任务各450000ms，maxCalls=2/maxActiveMs=900000）；实际2次、350078ms，未扩预算或重派。
 - 交接入口：[HANDOFF.md](HANDOFF.md)；用户已授权每次阶段交接提交推送当前开发分支；本轮改动经用户批准提交推送。
-- 最后更新：2026-11-13，Codex。
+- 最后更新：2026-11-15，Codex。
 
 ## 2026-11-13 — T-115部分验收：桌面与断线恢复通过
 
@@ -103,3 +103,7 @@
 - 修复Windows路径大小写、clone丢失父租约/AbortSignal身份和撤销顺序问题；connection.json只在真实admission打开期间存在，当前没有残留文件。
 - 原生/分发定向87/87、完整715/715通过，70.230秒；no-model真机Gateway探测通过且未提交prompt。默认`allowedAdapters=[]`继续失败关闭。
 - 没有真实模型、执行Agent或独立验收Agent调用，HC-11为OPEN、T-114保持`[!]`。证据docs/reviews/2026-11-12-native-dispatch-host-validation.md。
+
+## 2026-11-15 — T-115空授权设置真实浏览器检查点
+
+真实Chrome界面连接独立host，验证粘贴路径选择、空授权保存/刷新、工作区隔离和两页旧版本保存拒绝；磁盘核对一致，A/B目录均空、job数0、模型调用0。WebView2窗口可读取控件，但截图通道失败；系统选择器未观察到可操作窗口，未计通过。自动审批拒绝启用codex/docs，本轮未启用Agent。5206服务、客户端与本轮选择器已停，陈旧锁按PID确认后删除。T-115保持OPEN，详细限制与下一步见[本轮交接](docs/handoffs/2026-11-15-t115-browser-checkpoint.md)。
