@@ -4,14 +4,14 @@
 
 ## 当前结果
 
-已取得独立验收pass并在原Hermes会话成功结束：**0/5**。已保存实际invocation启动回执：**2**（运行中的任务可能尚未保存完整invocation，不能把此数当成实时进程数）。主机账本：`{"calls": 4, "activeMs": 507266, "reservedMs": 600000}`；calls账本包含排队任务的预占/记账，不等于此刻实际已启动的Agent数。T-115整体仍OPEN。
+已取得独立验收pass并在原Hermes会话成功结束：**2/5**。已保存实际invocation启动回执：**6**（运行中的任务可能尚未保存完整invocation，不能把此数当成实时进程数）。主机账本：`{"calls": 8, "activeMs": 1073293, "reservedMs": 600000}`；calls账本包含排队任务的预占/记账，不等于此刻实际已启动的Agent数。T-115整体仍OPEN。
 
 | 序号 | 执行者唯一可写路径 | 原生工作状态 | 批次独立验收 | job |
 | --- | --- | --- | --- | --- |
 | 1 | `README.md` | `succeeded` | `not_verified` | `551ad28b-2fa0-4fae-8946-8bbaccfcd15b` |
-| 2 | `docs/hermes-native-tools.md` | `running` | `not_verified` | `da59ba89-070b-4436-8f7e-64881261b1c7` |
-| 3 | `docs/desktop.md` | `not_submitted` | `not_verified` | `—` |
-| 4 | `docs/AGIS-使用说明.md` | `not_submitted` | `not_verified` | `—` |
+| 2 | `docs/hermes-native-tools.md` | `succeeded` | `pass` | `da59ba89-070b-4436-8f7e-64881261b1c7` |
+| 3 | `docs/desktop.md` | `succeeded` | `pass` | `074cf9f4-0b38-4124-9c0c-8e235a167f83` |
+| 4 | `docs/AGIS-使用说明.md` | `running` | `not_verified` | `82aba32c-2195-4d41-ac11-c127db5de17f` |
 | 5 | `docs/daily-workspace.md` | `not_submitted` | `not_verified` | `—` |
 
 产品代码基线：`7f52c593807762d2612e2655f995849727aa1a33`；开发分支`codex/hermes-dispatch`。本轮产品源码未改。隔离副本为主工作目录下的`.agis/t115-real-20261115/project`，独立host为同目录下`host`，从开发worktree的真实服务入口启动。冻结规则SHA256：`bb77abf4d69c6aaf112e273c7a1fa9bfa6b834d148373e0ac545aa31cfeec0ea`。
@@ -39,3 +39,5 @@
 
 
 原开发worktree与主工作目录既有改动保持。隔离副本成果未采用、未复制回开发树；本次GitHub检查点只保存交接文档。系统选择器等T-115其他项目仍OPEN。
+
+主控操作方式补充：第4、5项的request-N-tools-only.json进一步要求Hermes只使用5个AGIS回执工具，不自行调用terminal/read_file/search_files或重复做文件检查；保留原请求及哈希，未改原生配置、任务标准、路径或预算。见controller-method-amendment.json。

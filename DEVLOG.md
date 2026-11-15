@@ -260,6 +260,7 @@ Windows Codex执行说明经RED/GREEN验证，57/57及726/726通过。用户要�
 - T-115仍OPEN，5次真实任务须明确新范围/预算，Windows重启须约定窗口；按已有授权提交推送本轮交接。详见docs/handoffs/2026-11-15-t115-browser-checkpoint.md。
 
 
+
 ## 2026-11-15 — T-115真实任务批次接力
 
-用户确认五份隔离文档由Codex执行、Claude只读验收，10次/每次5分钟/累计50分钟，0自动重试；代码基线7f52c59。当前pass并原会话成功结束0/5，主机账本{"calls": 4, "activeMs": 507266, "reservedMs": 600000}；独立5207 host仍运行，接手先检查原job，禁止重发。产物未采用、未写回开发树；T-115其他桌面/OS项目仍OPEN。见docs/handoffs/2026-11-15-t115-real-sequence.md。
+用户确认五份隔离文档由Codex执行、Claude只读验收，10次/每次5分钟/累计50分钟，0自动重试；代码基线7f52c59。当前pass并原会话成功结束2/5，主机账本{"calls": 8, "activeMs": 1073293, "reservedMs": 600000}；独立5207 host仍运行，接手先检查原job，禁止重发。产物未采用、未写回开发树；T-115其他桌面/OS项目仍OPEN。见docs/handoffs/2026-11-15-t115-real-sequence.md。

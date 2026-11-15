@@ -150,5 +150,5 @@
   验证: 5次真实小任务、目录选择、断线、Windows重启、停止与采用冲突
   结果: 部分完成（历史WebView2 smoke、断线恢复和定向54/54；新增真实Chrome空授权保存、刷新、工作区隔离、旧版本保存拒绝；整体OPEN）
   证据: docs/handoffs/2026-11-13-t115-partial.md, .agis/t115-20261113/smoke-validated/report.json, .agis/t115-20261113/evidence/recovery.json, .agis/t115-20261113/cleanup-proof.json, docs/handoffs/2026-11-15-t115-browser-checkpoint.md, .agis/t115-20261115/browser-evidence.json, .agis/t115-20261115/disk-proof.json, docs/handoffs/2026-11-15-t115-real-sequence.md
-  进展: 历史桌面/断线/定向测试及本轮Chrome空授权保存隔离证据保留；用户已批准5项真实任务，当前独立pass及原会话成功结束0/5，详见最新真实任务交接；成果未采用
+  进展: 历史桌面/断线/定向测试及本轮Chrome空授权保存隔离证据保留；用户已批准5项真实任务，当前独立pass及原会话成功结束2/5，详见最新真实任务交接；成果未采用
   阻塞: 真实任务沿冻结10次/每次300000ms预算执行，不得复用旧r2或自动重试；系统选择器/取消、启用Agent完整浏览器交互、真实停止/采用冲突未验；Windows重启须约定窗口
